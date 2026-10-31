@@ -1,0 +1,37 @@
+# Optional paid Render configuration for durable SQLite tester accounts/history.
+# Use this instead of render.yaml only after accepting the Render Starter + disk cost.
+services:
+  - type: web
+    name: arrakis-api
+    runtime: node
+    rootDir: server
+    region: frankfurt
+    plan: starter
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    disk:
+      name: arrakis-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 24.21.0
+      - key: ARRAKIS_DATA_DIR
+        value: /var/data/arrakis-data
+      - key: CORS_ORIGINS
+        sync: false
+      - key: ARRAKIS_BETA_ACCESS_CODE
+        sync: false
+      - key: ARRAKIS_ADMIN_API_KEY
+        sync: false
+      - key: ARRAKIS_HYPERLIQUID_NETWORK
+        value: testnet
+      - key: ARRAKIS_AI_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite

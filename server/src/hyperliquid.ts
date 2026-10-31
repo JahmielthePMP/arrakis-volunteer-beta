@@ -1,7 +1,10 @@
 
 import type { PerpetualMarket } from "./types.js";
 
-const API_URL = "https://api.hyperliquid.xyz/info";
+const NETWORK = process.env.ARRAKIS_HYPERLIQUID_NETWORK === "testnet" ? "testnet" : "mainnet";
+const API_URL = NETWORK === "testnet"
+  ? "https://api.hyperliquid-testnet.xyz/info"
+  : "https://api.hyperliquid.xyz/info";
 
 type AssetMeta = {
   universe: Array<{

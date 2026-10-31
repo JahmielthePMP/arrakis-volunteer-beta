@@ -1,21 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createChart, CandlestickSeries } from 'lightweight-charts'
+import { createChart, CandlestickSeries, LineSeries, AreaSeries } from 'lightweight-charts'
 import './style.css'
 import './arrakis-testnet.css'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://localhost:3001' : '')
 const REQUIRE_BETA_ACCESS = import.meta.env.VITE_REQUIRE_BETA_ACCESS === 'true'
+const PAPER_VENUE = import.meta.env.VITE_PAPER_VENUE || 'hyperliquid'
 const BETA_CODE_SESSION_KEY = 'arrakis-beta-access-code'
+const TESTER_TOKEN_KEY = 'arrakis-tester-token'
 const BINANCE_SPOT = 'https://data-api.binance.vision/api/v3'
 
 function apiFetch(url, options = {}) {
   const headers = new Headers(options.headers || {})
   try {
     const betaCode = window.sessionStorage.getItem(BETA_CODE_SESSION_KEY)
+    const testerToken = window.localStorage.getItem(TESTER_TOKEN_KEY)
     if (betaCode) headers.set('X-ARRAKIS-BETA-CODE', betaCode)
+    if (testerToken) headers.set('Authorization', `Bearer ${testerToken}`)
   } catch {
-    // Session storage can be disabled; the API will return its normal authorization error.
+    // Storage can be disabled; the API returns its normal authorization error.
   }
   return fetch(url, { ...options, headers })
 }
@@ -220,131 +224,155 @@ setOpenInterestStatus(
 function SolChart({ asset = 'SOL' }) {
   const containerRef = useRef(null)
   const chartRef = useRef(null)
-  const seriesRef = useRef(null)
-  const [timeframe, setTimeframe] = useState('1d')
+  const candleRef = useRef(null)
+  const lineRef = useRef(null)
+  const areaRef = useRef(null)
+  const emaRef = useRef(null)
+  const smaRef = useRef(null)
+  const toolRef = useRef('crosshair')
+  const [timeframe, setTimeframe] = useState('1h')
+  const timeframeRef = useRef(timeframe)
+  const firstMeasureRef = useRef(null)
+  const priceLinesRef = useRef([])
+  const [chartType, setChartType] = useState('candles')
+  const [tool, setTool] = useState('crosshair')
+  const [showEma, setShowEma] = useState(false)
+  const [showSma, setShowSma] = useState(false)
   const [chartStatus, setChartStatus] = useState('Loading Binance spot candles')
+  const [measurement, setMeasurement] = useState(null)
+  const [drawings, setDrawings] = useState(0)
+
+  useEffect(() => { toolRef.current = tool }, [tool])
+  useEffect(() => { timeframeRef.current = timeframe }, [timeframe])
 
   useEffect(() => {
     if (!containerRef.current) return
-
     const chart = createChart(containerRef.current, {
       autoSize: true,
-      layout: {
-        background: { color: '#111318' },
-        textColor: '#9296A0',
-        fontFamily: 'Inter, system-ui, sans-serif',
-      },
-      grid: {
-        vertLines: { color: '#20232A' },
-        horzLines: { color: '#20232A' },
-      },
+      layout: { background: { color: '#111318' }, textColor: '#9296A0', fontFamily: 'Inter, system-ui, sans-serif' },
+      grid: { vertLines: { color: '#20232A' }, horzLines: { color: '#20232A' } },
       rightPriceScale: { borderColor: '#282B32' },
-      timeScale: {
-        borderColor: '#282B32',
-        timeVisible: true,
-        secondsVisible: false,
-      },
-      crosshair: {
-        vertLine: { color: '#8A6528', labelBackgroundColor: '#8A6528' },
-        horzLine: { color: '#8A6528', labelBackgroundColor: '#8A6528' },
-      },
+      timeScale: { borderColor: '#282B32', timeVisible: true, secondsVisible: false },
+      crosshair: { mode: 0, vertLine: { color: '#8A6528', labelBackgroundColor: '#8A6528' }, horzLine: { color: '#8A6528', labelBackgroundColor: '#8A6528' } },
+      handleScroll: true,
+      handleScale: true,
     })
-
-    const series = chart.addSeries(CandlestickSeries, {
-      upColor: '#14F195',
-      downColor: '#F06464',
-      borderUpColor: '#14F195',
-      borderDownColor: '#F06464',
-      wickUpColor: '#14F195',
-      wickDownColor: '#F06464',
-    })
-
+    const common = { priceLineVisible: true, lastValueVisible: true }
+    const candles = chart.addSeries(CandlestickSeries, { ...common, upColor: '#14F195', downColor: '#F06464', borderUpColor: '#14F195', borderDownColor: '#F06464', wickUpColor: '#14F195', wickDownColor: '#F06464' })
+    const line = chart.addSeries(LineSeries, { ...common, color: '#14F195', lineWidth: 2, visible: false })
+    const area = chart.addSeries(AreaSeries, { ...common, lineColor: '#14F195', topColor: 'rgba(20,241,149,0.22)', bottomColor: 'rgba(20,241,149,0.01)', visible: false })
+    const ema = chart.addSeries(LineSeries, { color: '#D7A84B', lineWidth: 2, title: 'EMA 20', visible: false, priceLineVisible: false, lastValueVisible: false })
+    const sma = chart.addSeries(LineSeries, { color: '#6FA8FF', lineWidth: 2, title: 'SMA 50', visible: false, priceLineVisible: false, lastValueVisible: false })
     chartRef.current = chart
-    seriesRef.current = series
+    candleRef.current = candles
+    lineRef.current = line
+    areaRef.current = area
+    emaRef.current = ema
+    smaRef.current = sma
 
-    const resizeObserver = new ResizeObserver(() => {
-      chart.timeScale().fitContent()
-    })
-    resizeObserver.observe(containerRef.current)
-
+    const onChartClick = (param) => {
+      if (!param.point || !param.time) return
+      const price = candles.coordinateToPrice(param.point.y)
+      if (price == null || !Number.isFinite(Number(price))) return
+      if (toolRef.current === 'horizontal') {
+        const priceLine = candles.createPriceLine({ price: Number(price), color: '#D7A84B', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '水平线' })
+        priceLinesRef.current.push(priceLine)
+        setDrawings((count) => count + 1)
+      } else if (toolRef.current === 'ruler') {
+        if (!firstMeasureRef.current) {
+          firstMeasureRef.current = { time: param.time, price: Number(price) }
+          setMeasurement({ pending: true, startPrice: Number(price) })
+        } else {
+          const first = firstMeasureRef.current
+          const delta = Number(price) - first.price
+          const percent = first.price ? delta / first.price * 100 : 0
+          const durationSeconds = Math.abs(Number(param.time) - Number(first.time))
+          const intervalSeconds = ({ '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400, '1w': 604800 })[timeframeRef.current] || 3600
+          const bars = Number.isFinite(durationSeconds) ? Math.round(durationSeconds / intervalSeconds) : null
+          setMeasurement({ pending: false, startPrice: first.price, endPrice: Number(price), delta, percent, bars, from: first.time, to: param.time })
+          firstMeasureRef.current = null
+        }
+      }
+    }
+    chart.subscribeClick(onChartClick)
     return () => {
-      resizeObserver.disconnect()
+      chart.unsubscribeClick(onChartClick)
       chart.remove()
       chartRef.current = null
-      seriesRef.current = null
+      candleRef.current = null
+      lineRef.current = null
+      areaRef.current = null
+      emaRef.current = null
+      smaRef.current = null
     }
   }, [])
 
   useEffect(() => {
     let cancelled = false
-
     async function loadCandles() {
       setChartStatus('Loading Binance spot candles')
-
       try {
-        const response = await fetch(
-          `${BINANCE_SPOT}/klines?symbol=${asset}USDT&interval=${timeframe}&limit=${timeframe === '1d' ? 90 : 100}`,
-        )
+        const response = await fetch(`${BINANCE_SPOT}/klines?symbol=${asset}USDT&interval=${timeframe}&limit=200`)
         if (!response.ok) throw new Error('Chart request failed')
-
         const rows = await response.json()
-        if (cancelled || !seriesRef.current) return
-
-        const candles = rows.map((row) => ({
-          time: Math.floor(Number(row[0]) / 1000),
-          open: Number(row[1]),
-          high: Number(row[2]),
-          low: Number(row[3]),
-          close: Number(row[4]),
-        }))
-
-        seriesRef.current.setData(candles)
+        if (cancelled || !candleRef.current) return
+        const candles = rows.map((row) => ({ time: Math.floor(Number(row[0]) / 1000), open: Number(row[1]), high: Number(row[2]), low: Number(row[3]), close: Number(row[4]) })).filter((row) => Number.isFinite(row.time) && Number.isFinite(row.close))
+        const line = candles.map((row) => ({ time: row.time, value: row.close }))
+        candleRef.current.setData(candles)
+        lineRef.current?.setData(line)
+        areaRef.current?.setData(line)
+        const emaPeriod = 20
+        let average = null
+        const alpha = 2 / (emaPeriod + 1)
+        const emaData = candles.map((row, index) => {
+          average = index === 0 ? row.close : row.close * alpha + average * (1 - alpha)
+          return { time: row.time, value: average }
+        }).slice(emaPeriod - 1)
+        emaRef.current?.setData(emaData)
+        const smaData = candles.map((row, index) => {
+          if (index < 49) return null
+          const average = candles.slice(index - 49, index + 1).reduce((sum, candle) => sum + candle.close, 0) / 50
+          return { time: row.time, value: average }
+        }).filter(Boolean)
+        smaRef.current?.setData(smaData)
         chartRef.current?.timeScale().fitContent()
-        setChartStatus('Binance spot reference')
+        setChartStatus(`Binance ${asset}/USDT spot reference · ${candles.length} candles`)
       } catch {
         if (!cancelled) setChartStatus('Chart data unavailable')
       }
     }
-
     loadCandles()
     const timer = setInterval(loadCandles, 15000)
-
-    return () => {
-      cancelled = true
-      clearInterval(timer)
-    }
+    return () => { cancelled = true; clearInterval(timer) }
   }, [timeframe, asset])
+
+  useEffect(() => {
+    candleRef.current?.applyOptions({ visible: chartType === 'candles' })
+    lineRef.current?.applyOptions({ visible: chartType === 'line' })
+    areaRef.current?.applyOptions({ visible: chartType === 'area' })
+    emaRef.current?.applyOptions({ visible: showEma })
+    smaRef.current?.applyOptions({ visible: showSma })
+  }, [chartType, showEma, showSma])
+
+  function chooseTool(next) {
+    firstMeasureRef.current = null
+    setMeasurement(null)
+    setTool(next)
+  }
 
   return (
     <section className="panel chart-panel">
       <div className="panel-heading chart-heading">
-        <div>
-          <div className="eyebrow">MARKET CHART</div>
-          <h2>{asset} / USDT</h2>
-          <p className="muted small">Live spot reference candles · Sandbox settlement</p>
-        </div>
-
-        <div className="timeframes" aria-label="Chart timeframe">
-          {['1m', '5m', '15m', '1h', '1d'].map((frame) => (
-            <button
-              key={frame}
-              type="button"
-              className={timeframe === frame ? 'timeframe active' : 'timeframe'}
-              onClick={() => setTimeframe(frame)}
-            >
-              {frame}
-            </button>
-          ))}
-        </div>
+        <div><div className="eyebrow">MARKET CHART</div><h2>{asset} / USDT</h2><p className="muted small">Public spot reference · Sandbox settlement</p></div>
+        <div className="timeframes" aria-label="Chart timeframe">{['1m', '5m', '15m', '1h', '4h', '1d', '1w'].map((frame) => <button key={frame} type="button" className={timeframe === frame ? 'timeframe active' : 'timeframe'} onClick={() => setTimeframe(frame)}>{frame}</button>)}</div>
       </div>
-
+      <div className="arrakis-chart-toolbar" role="toolbar" aria-label="Chart tools">
+        <div className="arrakis-tool-group"><button type="button" className={tool === 'crosshair' ? 'active' : ''} onClick={() => chooseTool('crosshair')} title="Crosshair">Crosshair</button><button type="button" className={tool === 'ruler' ? 'active' : ''} onClick={() => chooseTool('ruler')} title="Measure price and percentage movement">Ruler</button><button type="button" className={tool === 'horizontal' ? 'active' : ''} onClick={() => chooseTool('horizontal')} title="Add horizontal price level">Horizontal line</button></div>
+        <div className="arrakis-tool-group"><select aria-label="Chart type" value={chartType} onChange={(event) => setChartType(event.target.value)}><option value="candles">Candles</option><option value="line">Line</option><option value="area">Area</option></select><label className="arrakis-indicator-toggle"><input type="checkbox" checked={showEma} onChange={(event) => setShowEma(event.target.checked)} /> EMA 20</label><label className="arrakis-indicator-toggle"><input type="checkbox" checked={showSma} onChange={(event) => setShowSma(event.target.checked)} /> SMA 50</label><button type="button" onClick={() => chartRef.current?.timeScale().fitContent()}>Fit</button><button type="button" onClick={() => { chartRef.current?.timeScale().resetTimeScale(); chartRef.current?.priceScale('right').applyOptions({ autoScale: true }); }}>Reset</button><button type="button" onClick={() => { const node = containerRef.current?.parentElement; if (node?.requestFullscreen) node.requestFullscreen(); }}>Fullscreen</button><button type="button" onClick={() => { priceLinesRef.current.forEach((line) => candleRef.current?.removePriceLine(line)); priceLinesRef.current = []; setDrawings(0); setMeasurement(null); firstMeasureRef.current = null; chartRef.current?.timeScale().fitContent(); }}>Clear drawings</button></div>
+      </div>
       <div className="chart-canvas" ref={containerRef} />
-
-      <div className="chart-footnote">
-        <span className="live-dot" />
-        {chartStatus}
-        <span className="muted"> · Reference data only</span>
-      </div>
+      {measurement && <div className="arrakis-measure-readout">{measurement.pending ? `Ruler start: ${money(measurement.startPrice, 4)} · select an end point` : `Move ${measurement.delta >= 0 ? '+' : ''}${money(measurement.delta, 4)} (${measurement.percent >= 0 ? '+' : ''}${money(measurement.percent, 2)}%) · ${money(measurement.startPrice, 4)} → ${money(measurement.endPrice, 4)} · approx. ${measurement.bars ?? '—'} bars`} <button type="button" onClick={() => { setMeasurement(null); firstMeasureRef.current = null }}>Dismiss</button></div>}
+      <div className="chart-footnote"><span className="live-dot" />{chartStatus}<span className="muted"> · {drawings} horizontal level(s) · data is not venue execution price</span></div>
     </section>
   )
 }
@@ -1293,6 +1321,22 @@ function useSandboxAccount() {
   })
 
   useEffect(() => {
+    let cancelled = false
+    if (!localStorage.getItem(TESTER_TOKEN_KEY)) return undefined
+    const refreshAccount = async () => {
+      try {
+        const response = await apiFetch(`${API_BASE}/api/tester/account`)
+        const payload = await response.json().catch(() => ({}))
+        if (!response.ok) throw new Error(payload.error || 'Could not load the server sandbox account.')
+        if (!cancelled && payload.account) setAccount(payload.account)
+      } catch (error) { console.warn('ARRAKIS server account refresh failed:', error) }
+    }
+    refreshAccount()
+    const timer = window.setInterval(refreshAccount, 15000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [])
+
+  useEffect(() => {
     try { localStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(account)) }
     catch (error) { console.warn('Could not persist ARRAKIS sandbox account:', error) }
   }, [account])
@@ -1348,7 +1392,7 @@ function AccountBalanceStrip({ account, prices, onClaimFunds }) {
   return (
     <div className="sandbox-account-strip">
       <div className="sandbox-equity">
-        <span className="sandbox-label">SANDBOX EQUITY · LOCAL</span>
+        <span className="sandbox-label">SANDBOX EQUITY · SERVER ACCOUNT</span>
         <strong>{usd(accountEquity(account, prices))}</strong>
       </div>
       <div className="sandbox-balance-items">
@@ -1488,56 +1532,54 @@ function TradePage({ account, setAccount, prices, priceStatus }) {
     setNotice({ kind: 'success', text: `${side} ${tokenAmount(quantity)} ${asset}-PERP opened at ${usd(entryPrice)} · ${selectedLeverage}x · margin ${usd(requiredMargin)} · fee ${usd(openFee)}.` })
   }
 
-  function submitOrder(event) {
+  async function submitServerOrder(type, plannedPrice) {
+    try {
+      const response = await apiFetch(`${API_BASE}/api/simulation/orders`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ venue: PAPER_VENUE, symbol: `${asset}-USD`, side: side === 'LONG' ? 'buy' : 'sell', size: quantity, orderType: type, ...(type === 'limit' ? { limitPrice: plannedPrice } : {}), leverage: selectedLeverage, takeProfit: numericTP, stopLoss: numericSL, assumedFeeBps: 5 }),
+      })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(payload.error || `Paper order failed (HTTP ${response.status}).`)
+      if (payload.account) setAccount(payload.account)
+      setNotice({ kind: 'success', text: payload.status === 'OPEN'
+        ? `${side} limit order resting at ${usd(plannedPrice)}. Margin is reserved in your server account.`
+        : `${side} ${tokenAmount(payload.filledSize)} ${asset}-PERP simulated on ${payload.venue} at ${usd(payload.averageFillPrice)}. Fee ${usd(payload.fee)}. Server ledger updated.` })
+    } catch (requestError) {
+      setNotice({ kind: 'error', text: requestError instanceof Error ? requestError.message : 'Could not submit the server paper order.' })
+    }
+  }
+
+  async function submitOrder(event) {
     event.preventDefault()
     if (validationMessage) { setNotice({ kind: 'error', text: validationMessage }); return }
     const planned = orderType === 'MARKET' ? price : Number(limitPrice)
     const isPassiveLimit = orderType === 'LIMIT' && ((side === 'LONG' && planned < price) || (side === 'SHORT' && planned > price))
-    if (isPassiveLimit) {
-      const requiredMargin = quantity * planned / selectedLeverage
-      const requiredFee = quantity * planned * SANDBOX_FEE_RATE
-      const id = newId()
-      setAccount((previous) => ({
-        ...previous,
-        balances: { ...previous.balances, USDC: Number(previous.balances.USDC || 0) - requiredMargin - requiredFee },
-        orders: [{ id, asset, side, type: 'LIMIT', quantity, leverage: selectedLeverage, limitPrice: planned, takeProfit: numericTP, stopLoss: numericSL, reservedMargin: requiredMargin, reservedFee: requiredFee, createdAt: nowIso(), status: 'OPEN' }, ...previous.orders],
-      }))
-      setNotice({ kind: 'success', text: `${side} limit order placed. ${usd(requiredMargin)} margin is reserved until it fills or is cancelled.` })
-      return
+    if (isPassiveLimit) return submitServerOrder('limit', planned)
+    return submitServerOrder(orderType.toLowerCase(), planned)
+  }
+
+  async function closePosition(position, reason = 'MANUAL CLOSE') {
+    try {
+      const response = await apiFetch(`${API_BASE}/api/simulation/positions/${encodeURIComponent(position.id)}/close`, { method: 'POST' })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(payload.error || `Position close failed (HTTP ${response.status}).`)
+      if (payload.account) setAccount(payload.account)
+      setNotice({ kind: 'success', text: `${position.asset}-PERP ${payload.remainingSize > 0 ? 'partially closed' : 'closed'}. Realized PnL ${payload.realizedPnl >= 0 ? '+' : ''}${usd(payload.realizedPnl)} · fee ${usd(payload.fee)}. Server ledger updated.` })
+    } catch (requestError) {
+      setNotice({ kind: 'error', text: requestError instanceof Error ? requestError.message : 'Could not close the server paper position.' })
     }
-    recordOpenPosition({ entryPrice: price, isLimit: orderType === 'LIMIT' })
   }
 
-  function closePosition(position, reason = 'MANUAL CLOSE') {
-    const mark = Number(prices[position.asset]?.price)
-    if (!Number.isFinite(mark) || mark <= 0) { setNotice({ kind: 'error', text: 'Cannot close while this market price is unavailable.' }); return }
-    const pnl = position.side === 'LONG' ? (mark - position.entryPrice) * position.quantity : (position.entryPrice - mark) * position.quantity
-    const closeFee = mark * position.quantity * SANDBOX_FEE_RATE
-    const realizedPnl = Math.max(-Number(position.margin || 0), pnl)
-    setAccount((previous) => {
-      if (!previous.positions.some((item) => item.id === position.id)) return previous
-      return {
-        ...previous,
-        balances: { ...previous.balances, USDC: Math.max(0, Number(previous.balances.USDC || 0) + Number(position.margin || 0) + realizedPnl - closeFee) },
-        positions: previous.positions.filter((item) => item.id !== position.id),
-        fills: [{ id: newId(), asset: position.asset, pair: `${position.asset}-PERP`, side: reason, type: 'CLOSE', quantity: position.quantity, price: mark, notional: mark * position.quantity, fee: closeFee, pnl: realizedPnl, createdAt: nowIso(), status: 'CLOSED', leverage: position.leverage }, ...previous.fills].slice(0, 200),
-      }
-    })
-    setNotice({ kind: 'success', text: `${position.asset}-PERP closed. Realized PnL: ${realizedPnl >= 0 ? '+' : ''}${usd(realizedPnl)} before ${usd(closeFee)} closing fee.` })
-  }
-
-  function cancelOrder(order) {
-    setAccount((previous) => {
-      const target = previous.orders.find((item) => item.id === order.id)
-      if (!target || target.status !== 'OPEN') return previous
-      const refund = Number(target.reservedMargin || 0) + Number(target.reservedFee || 0)
-      return {
-        ...previous,
-        balances: { ...previous.balances, USDC: Number(previous.balances.USDC || 0) + refund },
-        orders: previous.orders.map((item) => item.id === target.id ? { ...item, status: 'CANCELLED', cancelledAt: nowIso() } : item),
-      }
-    })
-    setNotice({ kind: 'success', text: `Order ${order.id.slice(-6)} cancelled. Reserved margin released.` })
+  async function cancelOrder(order) {
+    try {
+      const response = await apiFetch(`${API_BASE}/api/simulation/orders/${encodeURIComponent(order.id)}/cancel`, { method: 'POST' })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(payload.error || `Cancel failed (HTTP ${response.status}).`)
+      if (payload.account) setAccount(payload.account)
+      setNotice({ kind: 'success', text: `Limit order ${order.id.slice(-6)} cancelled. Reserved margin released.` })
+    } catch (requestError) {
+      setNotice({ kind: 'error', text: requestError instanceof Error ? requestError.message : 'Could not cancel the server paper order.' })
+    }
   }
 
   const openOrders = account.orders.filter((order) => order.status === 'OPEN')
@@ -1586,7 +1628,7 @@ function TradePage({ account, setAccount, prices, priceStatus }) {
 
       <section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">ORDER MANAGEMENT</div><h2>Open orders <span className="sandbox-count">{openOrders.length}</span></h2></div></div>{openOrders.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Direction</th><th>Size</th><th>Limit</th><th>Leverage</th><th>Reserved margin</th><th /></tr></thead><tbody>{openOrders.map((order) => <tr key={order.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={order.asset} size={22} />{order.asset}-PERP</span></td><td>{order.side}</td><td>{tokenAmount(order.quantity)} {order.asset}</td><td>{usd(order.limitPrice)}</td><td>{order.leverage}x</td><td>{usd(Number(order.reservedMargin || 0) + Number(order.reservedFee || 0))}</td><td><button type="button" className="sandbox-cancel-button" onClick={() => cancelOrder(order)}>Cancel</button></td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state"><strong>No open orders</strong><p>Non-marketable limit orders will stay here until the reference price reaches your limit or you cancel.</p></div>}</section>
 
-      <section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">RECENT ACTIVITY</div><h2>Trade history</h2></div><span className="sandbox-muted-pill">Stored in this browser</span></div>{recentFills.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Market</th><th>Event</th><th>Amount</th><th>Price</th><th>Fee</th><th>Realized PnL</th></tr></thead><tbody>{recentFills.map((fill) => <tr key={fill.id}><td>{shortTime(fill.createdAt)}</td><td>{fill.pair || `${fill.asset || 'TEST'}-PERP`}</td><td>{fill.side || fill.event || '—'}</td><td>{fill.quantity ? `${tokenAmount(fill.quantity)} ${fill.asset}` : '—'}</td><td>{fill.price ? usd(fill.price) : '—'}</td><td>{fill.fee != null ? usd(fill.fee) : '—'}</td><td className={Number(fill.pnl || 0) >= 0 ? 'positive' : 'negative'}>{fill.pnl != null ? `${Number(fill.pnl) >= 0 ? '+' : ''}${usd(fill.pnl)}` : '—'}</td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state"><strong>No trades yet</strong><p>Position opens, closes and test-fund claims will be recorded here.</p></div>}</section>
+      <section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">RECENT ACTIVITY</div><h2>Trade history</h2></div><span className="sandbox-muted-pill">Server ledger</span></div>{recentFills.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Market</th><th>Event</th><th>Amount</th><th>Price</th><th>Fee</th><th>Realized PnL</th></tr></thead><tbody>{recentFills.map((fill) => <tr key={fill.id}><td>{shortTime(fill.createdAt)}</td><td>{fill.pair || `${fill.asset || 'TEST'}-PERP`}</td><td>{fill.side || fill.event || '—'}</td><td>{fill.quantity ? `${tokenAmount(fill.quantity)} ${fill.asset}` : '—'}</td><td>{fill.price ? usd(fill.price) : '—'}</td><td>{fill.fee != null ? usd(fill.fee) : '—'}</td><td className={Number(fill.pnl || 0) >= 0 ? 'positive' : 'negative'}>{fill.pnl != null ? `${Number(fill.pnl) >= 0 ? '+' : ''}${usd(fill.pnl)}` : '—'}</td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state"><strong>No trades yet</strong><p>Position opens, closes and test-fund claims will be recorded here.</p></div>}</section>
       </>
     </div>
   )
@@ -1676,7 +1718,7 @@ function AssistantConsole({ account, prices, priceStatus, data }) {
       .filter((message) => message && (message.role === 'user' || message.role === 'assistant'))
       .map((message) => ({ role: message.role, content: String(message.content || '').slice(0, 3000) }))
     const context = {
-      mode: 'ARRAKIS sandbox is the only trading mode in this release. Orders, positions, swaps and test balances are simulated locally. Market prices are public reference data. The assistant is read-only and must not place orders.',
+      mode: 'ARRAKIS sandbox is the only trading mode in this release. Orders, positions, swaps and test balances are simulated in the authenticated server-side tester account. Market prices are public reference data. The assistant is read-only and must not place orders.',
       priceStatus,
       marketReferences: Object.fromEntries(['ETH', 'SOL', 'BNB'].map((asset) => [asset, prices[asset] || null])),
       adapterMetrics: {
@@ -1780,7 +1822,7 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate })
   const assets = ['USDC', 'ETH', 'SOL', 'BNB']
   const pending = account.orders.filter((order) => order.status === 'OPEN')
 
-  function executeSwap(event) {
+  async function executeSwap(event) {
     event.preventDefault()
     const amount = Number(swapAmount)
     const fromPrice = Number(prices[swapFrom]?.price ?? (swapFrom === 'USDC' ? 1 : 0))
@@ -1790,16 +1832,18 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate })
     if (!fromPrice || !toPrice) { setSwapNotice({ kind: 'error', text: 'Reference price unavailable. Try again shortly.' }); return }
     if (amount > Number(account.balances[swapFrom] || 0)) { setSwapNotice({ kind: 'error', text: `Insufficient ${swapFrom} test balance.` }); return }
     if (swapFrom === 'USDC' && amount > availableMargin(account)) { setSwapNotice({ kind: 'error', text: `That would use collateral reserved for open positions or limit orders. Available margin: ${usd(Math.max(0, availableMargin(account)))}.` }); return }
-    const grossValue = amount * fromPrice
-    const fee = grossValue * SANDBOX_FEE_RATE
-    const received = (grossValue - fee) / toPrice
-    const id = newId()
-    setAccount((previous) => ({
-      ...previous,
-      balances: { ...previous.balances, [swapFrom]: Number(previous.balances[swapFrom] || 0) - amount, [swapTo]: Number(previous.balances[swapTo] || 0) + received },
-      fills: [{ id, asset: swapFrom, pair: `${swapFrom}/${swapTo}`, side: 'SWAP', type: 'SWAP', quantity: amount, price: fromPrice, notional: grossValue, fee, createdAt: nowIso(), status: 'FILLED', received, receiveAsset: swapTo }, ...previous.fills].slice(0, 200),
-    }))
-    setSwapNotice({ kind: 'success', text: `Swapped ${tokenAmount(amount)} ${swapFrom} for approximately ${tokenAmount(received)} ${swapTo}. Fee: ${usd(fee)}.` })
+    try {
+      const response = await apiFetch(`${API_BASE}/api/tester/swap`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: swapFrom, to: swapTo, amount }),
+      })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(payload.error || `Sandbox swap failed (HTTP ${response.status}).`)
+      if (payload.account) setAccount(payload.account)
+      setSwapNotice({ kind: 'success', text: `Swapped ${tokenAmount(amount)} ${swapFrom} for approximately ${tokenAmount(payload.quote.received)} ${swapTo}. Fee: ${usd(payload.quote.fee)}. Server ledger updated.` })
+    } catch (requestError) {
+      setSwapNotice({ kind: 'error', text: requestError instanceof Error ? requestError.message : 'Could not complete the server sandbox swap.' })
+    }
   }
 
   if (page === 'swap') {
@@ -1807,11 +1851,11 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate })
     const toPrice = Number(prices[swapTo]?.price ?? (swapTo === 'USDC' ? 1 : 0))
     const amount = Number(swapAmount)
     const quote = amount > 0 && fromPrice > 0 && toPrice > 0 ? (amount * fromPrice * (1 - SANDBOX_FEE_RATE)) / toPrice : 0
-    return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>Swap<span className="accent-period">.</span></h1><p className="muted">{config.description}</p></div><span className="tag">SIMULATED ACCOUNT</span></section><div className="sandbox-swap-layout"><section className="panel sandbox-swap-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">CONVERSION</div><h2>Swap test assets</h2></div></div><form onSubmit={executeSwap} className="sandbox-order-form"><label className="field-label">You pay<select value={swapFrom} onChange={(event) => { setSwapFrom(event.target.value); setSwapNotice(null); }}>{assets.map((asset) => <option value={asset} key={asset}>{asset}</option>)}</select></label><label className="field-label">Amount<input type="number" min="0.000001" step="any" value={swapAmount} onChange={(event) => setSwapAmount(event.target.value)} /></label><button type="button" className="sandbox-reverse-button" onClick={() => { setSwapFrom(swapTo); setSwapTo(swapFrom); setSwapNotice(null); }}>↓ Swap direction</button><label className="field-label">You receive<select value={swapTo} onChange={(event) => { setSwapTo(event.target.value); setSwapNotice(null); }}>{assets.map((asset) => <option value={asset} key={asset}>{asset}</option>)}</select></label><div className="sandbox-swap-quote"><div><span>Estimated receive</span><strong>{quote > 0 ? `${tokenAmount(quote)} ${swapTo}` : '—'}</strong></div><div><span>Fee</span><strong>{amount > 0 && fromPrice > 0 ? usd(amount * fromPrice * SANDBOX_FEE_RATE) : '—'}</strong></div><div><span>Rate</span><strong>{fromPrice && toPrice ? `1 ${swapFrom} ≈ ${tokenAmount(fromPrice / toPrice)} ${swapTo}` : '—'}</strong></div><div><span>Settlement</span><strong>ARRAKIS sandbox</strong></div></div><button className="button button-primary button-full sandbox-submit" type="submit">Confirm test swap</button>{swapNotice && <p role="status" className={`sandbox-notice ${swapNotice.kind}`}>{swapNotice.text}</p>}</form><p className="sandbox-footnote">Swaps update only the local test account. Prices use public market references; no wallet signature or blockchain transaction occurs.</p></section><section className="panel sandbox-swap-panel"><div className="eyebrow">ACCOUNT</div><h2>Your test balances</h2>{assets.map((asset) => <div className="sandbox-balance-row" key={asset}><span className="sandbox-balance-asset"><TokenIcon asset={asset} size={24} />{asset}</span><strong>{tokenAmount(account.balances[asset] || 0)}</strong><span>{usd((account.balances[asset] || 0) * (prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0)))}</span></div>)}</section></div></div>
+    return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>Swap<span className="accent-period">.</span></h1><p className="muted">{config.description}</p></div><span className="tag">SIMULATED ACCOUNT</span></section><div className="sandbox-swap-layout"><section className="panel sandbox-swap-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">CONVERSION</div><h2>Swap test assets</h2></div></div><form onSubmit={executeSwap} className="sandbox-order-form"><label className="field-label">You pay<select value={swapFrom} onChange={(event) => { setSwapFrom(event.target.value); setSwapNotice(null); }}>{assets.map((asset) => <option value={asset} key={asset}>{asset}</option>)}</select></label><label className="field-label">Amount<input type="number" min="0.000001" step="any" value={swapAmount} onChange={(event) => setSwapAmount(event.target.value)} /></label><button type="button" className="sandbox-reverse-button" onClick={() => { setSwapFrom(swapTo); setSwapTo(swapFrom); setSwapNotice(null); }}>↓ Swap direction</button><label className="field-label">You receive<select value={swapTo} onChange={(event) => { setSwapTo(event.target.value); setSwapNotice(null); }}>{assets.map((asset) => <option value={asset} key={asset}>{asset}</option>)}</select></label><div className="sandbox-swap-quote"><div><span>Estimated receive</span><strong>{quote > 0 ? `${tokenAmount(quote)} ${swapTo}` : '—'}</strong></div><div><span>Fee</span><strong>{amount > 0 && fromPrice > 0 ? usd(amount * fromPrice * SANDBOX_FEE_RATE) : '—'}</strong></div><div><span>Rate</span><strong>{fromPrice && toPrice ? `1 ${swapFrom} ≈ ${tokenAmount(fromPrice / toPrice)} ${swapTo}` : '—'}</strong></div><div><span>Settlement</span><strong>ARRAKIS sandbox</strong></div></div><button className="button button-primary button-full sandbox-submit" type="submit">Confirm test swap</button>{swapNotice && <p role="status" className={`sandbox-notice ${swapNotice.kind}`}>{swapNotice.text}</p>}</form><p className="sandbox-footnote">Swaps update your server-side sandbox account using public market reference prices; no wallet signature or blockchain transaction occurs.</p></section><section className="panel sandbox-swap-panel"><div className="eyebrow">ACCOUNT</div><h2>Your test balances</h2>{assets.map((asset) => <div className="sandbox-balance-row" key={asset}><span className="sandbox-balance-asset"><TokenIcon asset={asset} size={24} />{asset}</span><strong>{tokenAmount(account.balances[asset] || 0)}</strong><span>{usd((account.balances[asset] || 0) * (prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0)))}</span></div>)}</section></div></div>
   }
 
   if (page === 'portfolio') {
-    return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>Portfolio<span className="accent-period">.</span></h1><p className="muted">{config.description}</p></div><span className="tag">SANDBOX ACCOUNT</span></section><div className="sandbox-portfolio-summary"><article className="panel"><span className="sandbox-label">TOTAL TEST EQUITY</span><strong>{usd(equity)}</strong><span className="sandbox-footnote">Marked using current reference prices</span></article><article className="panel"><span className="sandbox-label">OPEN ORDERS</span><strong>{pending.length}</strong><span className="sandbox-footnote">Reserved balances are excluded from available balances</span></article><article className="panel"><span className="sandbox-label">COMPLETED EVENTS</span><strong>{account.fills.length}</strong><span className="sandbox-footnote">Stored locally in this browser</span></article></div><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">PERPETUAL EXPOSURE</div><h2>Open positions</h2></div><button type="button" className="button button-secondary" onClick={() => onNavigate('trade')}>Manage trades</button></div>{account.positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Direction</th><th>Size</th><th>Entry</th><th>Mark</th><th>Margin</th><th>uPnL</th></tr></thead><tbody>{account.positions.map((position) => { const mark = Number(prices[position.asset]?.price || position.entryPrice); const pnl = positionPnl(position, prices); return <tr key={position.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={position.asset} size={22} />{position.asset}-PERP</span></td><td className={position.side === 'LONG' ? 'positive' : 'negative'}>{position.side}</td><td>{tokenAmount(position.quantity)} {position.asset}</td><td>{usd(position.entryPrice)}</td><td>{usd(mark)}</td><td>{usd(position.margin)}</td><td className={pnl >= 0 ? 'positive' : 'negative'}>{pnl >= 0 ? '+' : ''}{usd(pnl)}</td></tr>})}</tbody></table></div> : <div className="sandbox-empty-state">No open positions in this test account.</div>}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">ASSET BREAKDOWN</div><h2>Balances</h2></div></div><div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Asset</th><th>Available balance</th><th>Reference price</th><th>Value (USDC)</th></tr></thead><tbody>{assets.map((asset) => <tr key={asset}><td><span className="sandbox-asset-cell"><TokenIcon asset={asset} size={24} /><strong>{asset}</strong></span></td><td>{tokenAmount(account.balances[asset] || 0)}</td><td>{usd(prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0))}</td><td>{usd((account.balances[asset] || 0) * (prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0)))}</td></tr>)}</tbody></table></div></section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">PENDING</div><h2>Open orders</h2></div><button type="button" className="button button-secondary" onClick={() => onNavigate('trade')}>Go to Trade</button></div>{pending.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Amount</th><th>Limit</th><th>Status</th></tr></thead><tbody>{pending.map((order) => <tr key={order.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={order.asset} size={22} />{order.asset}-PERP</span></td><td>{order.side}</td><td>{tokenAmount(order.quantity)} {order.asset}</td><td>{usd(order.limitPrice)}</td><td><span className="sandbox-filled-tag">{order.status}</span></td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state">No open orders. Place a limit order from the Trade workspace.</div>}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">HISTORY</div><h2>Latest activity</h2></div></div>{account.fills.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Event</th><th>Quantity</th><th>Price</th><th>Fee</th></tr></thead><tbody>{account.fills.slice(0, 20).map((fill) => <tr key={fill.id}><td>{shortTime(fill.createdAt)}</td><td>{fill.side || fill.event} · {fill.pair || fill.asset}</td><td>{fill.quantity ? `${tokenAmount(fill.quantity)} ${fill.asset}` : '—'}</td><td>{fill.price ? usd(fill.price) : '—'}</td><td>{fill.fee != null ? usd(fill.fee) : '—'}</td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state">No completed activity yet.</div>}</section></div>
+    return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>Portfolio<span className="accent-period">.</span></h1><p className="muted">{config.description}</p></div><span className="tag">SANDBOX ACCOUNT</span></section><div className="sandbox-portfolio-summary"><article className="panel"><span className="sandbox-label">TOTAL TEST EQUITY</span><strong>{usd(equity)}</strong><span className="sandbox-footnote">Marked using current reference prices</span></article><article className="panel"><span className="sandbox-label">OPEN ORDERS</span><strong>{pending.length}</strong><span className="sandbox-footnote">Reserved balances are excluded from available balances</span></article><article className="panel"><span className="sandbox-label">COMPLETED EVENTS</span><strong>{account.fills.length}</strong><span className="sandbox-footnote">Stored in your tester account</span></article></div><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">PERPETUAL EXPOSURE</div><h2>Open positions</h2></div><button type="button" className="button button-secondary" onClick={() => onNavigate('trade')}>Manage trades</button></div>{account.positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Direction</th><th>Size</th><th>Entry</th><th>Mark</th><th>Margin</th><th>uPnL</th></tr></thead><tbody>{account.positions.map((position) => { const mark = Number(prices[position.asset]?.price || position.entryPrice); const pnl = positionPnl(position, prices); return <tr key={position.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={position.asset} size={22} />{position.asset}-PERP</span></td><td className={position.side === 'LONG' ? 'positive' : 'negative'}>{position.side}</td><td>{tokenAmount(position.quantity)} {position.asset}</td><td>{usd(position.entryPrice)}</td><td>{usd(mark)}</td><td>{usd(position.margin)}</td><td className={pnl >= 0 ? 'positive' : 'negative'}>{pnl >= 0 ? '+' : ''}{usd(pnl)}</td></tr>})}</tbody></table></div> : <div className="sandbox-empty-state">No open positions in this test account.</div>}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">ASSET BREAKDOWN</div><h2>Balances</h2></div></div><div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Asset</th><th>Available balance</th><th>Reference price</th><th>Value (USDC)</th></tr></thead><tbody>{assets.map((asset) => <tr key={asset}><td><span className="sandbox-asset-cell"><TokenIcon asset={asset} size={24} /><strong>{asset}</strong></span></td><td>{tokenAmount(account.balances[asset] || 0)}</td><td>{usd(prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0))}</td><td>{usd((account.balances[asset] || 0) * (prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0)))}</td></tr>)}</tbody></table></div></section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">PENDING</div><h2>Open orders</h2></div><button type="button" className="button button-secondary" onClick={() => onNavigate('trade')}>Go to Trade</button></div>{pending.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Amount</th><th>Limit</th><th>Status</th></tr></thead><tbody>{pending.map((order) => <tr key={order.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={order.asset} size={22} />{order.asset}-PERP</span></td><td>{order.side}</td><td>{tokenAmount(order.quantity)} {order.asset}</td><td>{usd(order.limitPrice)}</td><td><span className="sandbox-filled-tag">{order.status}</span></td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state">No open orders. Place a limit order from the Trade workspace.</div>}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">HISTORY</div><h2>Latest activity</h2></div></div>{account.fills.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Event</th><th>Quantity</th><th>Price</th><th>Fee</th></tr></thead><tbody>{account.fills.slice(0, 20).map((fill) => <tr key={fill.id}><td>{shortTime(fill.createdAt)}</td><td>{fill.side || fill.event} · {fill.pair || fill.asset}</td><td>{fill.quantity ? `${tokenAmount(fill.quantity)} ${fill.asset}` : '—'}</td><td>{fill.price ? usd(fill.price) : '—'}</td><td>{fill.fee != null ? usd(fill.fee) : '—'}</td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state">No completed activity yet.</div>}</section></div>
   }
 
   if (page === 'intelligence') {
@@ -1845,7 +1889,7 @@ function App() {
 
       for (let index = 0; index < orders.length; index += 1) {
         const order = orders[index]
-        if (order.status !== 'OPEN') continue
+        if (order.venue || order.status !== 'OPEN') continue
         const mark = Number(prices[order.asset]?.price)
         if (!Number.isFinite(mark) || mark <= 0) continue
         const shouldFill = order.side === 'LONG' ? mark <= Number(order.limitPrice) : mark >= Number(order.limitPrice)
@@ -1863,6 +1907,7 @@ function App() {
 
       const survivors = []
       for (const position of positions) {
+        if (position.venue) { survivors.push(position); continue }
         const mark = Number(prices[position.asset]?.price)
         if (!Number.isFinite(mark) || mark <= 0) { survivors.push(position); continue }
         const pnl = position.side === 'LONG' ? (mark - Number(position.entryPrice)) * Number(position.quantity) : (Number(position.entryPrice) - mark) * Number(position.quantity)
@@ -1886,13 +1931,16 @@ function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
-  function claimTestFunds() {
-    const grant = { USDC: 5000, ETH: 0.25, SOL: 5, BNB: 0.25 }
-    setAccount((previous) => ({
-      ...previous,
-      balances: Object.fromEntries(Object.keys(grant).map((asset) => [asset, Number(previous.balances[asset] || 0) + grant[asset]])),
-      fills: [{ id: newId(), event: 'TEST FAUCET', pair: 'Test token grant', createdAt: nowIso(), status: 'CLAIMED' }, ...previous.fills].slice(0, 200),
-    }))
+  async function claimTestFunds() {
+    try {
+      const response = await apiFetch(`${API_BASE}/api/tester/faucet`, { method: 'POST' })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(payload.error || `Faucet request failed (HTTP ${response.status}).`)
+      if (payload.account) setAccount(payload.account)
+    } catch (error) {
+      console.warn('ARRAKIS test faucet request failed:', error)
+      window.alert(error instanceof Error ? error.message : 'Could not claim test funds.')
+    }
   }
 
   return (
@@ -1913,7 +1961,7 @@ function App() {
           <div className="breadcrumb"><span className="muted">ARRAKIS</span><span className="breadcrumb-divider">/</span><strong>{NAV_ITEMS.find((item) => item.id === activePage)?.label}</strong></div>
           <div className="topbar-right sandbox-topbar-right">
             <span className="mode-indicator sandbox-mode-indicator"><span className="live-dot" /> SIMULATION MODE</span>
-            <div className="sandbox-topbar-balance"><span className="muted tiny">LOCAL SANDBOX USDC</span><strong>{usd(account.balances.USDC || 0)}</strong></div>
+            <div className="sandbox-topbar-balance"><span className="muted tiny">SANDBOX USDC</span><strong>{usd(account.balances.USDC || 0)}</strong></div>
             <div className="avatar-mark">A</div>
           </div>
         </header>
@@ -1925,83 +1973,114 @@ function App() {
           {['swap', 'portfolio', 'intelligence'].includes(activePage) && <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} />}
         </main>
 
-        <footer className="app-footer"><span>ARRAKIS <span className="muted">· Built for clarity.</span></span><span className="muted">ARRAKIS sandbox · Simulated balances · No on-chain orders</span></footer>
+        <footer className="app-footer"><span>ARRAKIS <span className="muted">· Built for clarity.</span></span><span className="muted">ARRAKIS server sandbox · Simulated balances · No on-chain orders</span></footer>
       </div>
     </div>
   )
 }
 
 function BetaAccessGate({ children }) {
-  const [verified, setVerified] = useState(!REQUIRE_BETA_ACCESS)
+  const [codeVerified, setCodeVerified] = useState(!REQUIRE_BETA_ACCESS)
+  const [authenticated, setAuthenticated] = useState(false)
   const [code, setCode] = useState('')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [mode, setMode] = useState('register')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  async function checkCode(candidate) {
+  async function verifyCode(candidate) {
     const response = await fetch(`${API_BASE}/api/beta/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: candidate }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: candidate }),
     })
     const payload = await response.json().catch(() => ({}))
-    if (!response.ok || payload.verified !== true) {
-      throw new Error(payload.error || `Access check failed (HTTP ${response.status}).`)
-    }
+    if (!response.ok || payload.verified !== true) throw new Error(payload.error || `Access check failed (HTTP ${response.status}).`)
     window.sessionStorage.setItem(BETA_CODE_SESSION_KEY, candidate)
-    setVerified(true)
+    setCodeVerified(true)
     setError('')
   }
 
   useEffect(() => {
-    if (!REQUIRE_BETA_ACCESS) return
     let cancelled = false
-    let saved = ''
-    try { saved = window.sessionStorage.getItem(BETA_CODE_SESSION_KEY) || '' } catch { /* continue to code prompt */ }
-    if (!saved) return
-    fetch(`${API_BASE}/api/beta/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: saved }),
-    }).then(async (response) => {
-      const payload = await response.json().catch(() => ({}))
-      if (cancelled) return
-      if (response.ok && payload.verified === true) {
-        setVerified(true)
-      } else {
-        window.sessionStorage.removeItem(BETA_CODE_SESSION_KEY)
-        setVerified(false)
-      }
-    }).catch(() => {
-      if (!cancelled) setError('Could not reach the ARRAKIS beta API. Check the connection and try again.')
+    if (!REQUIRE_BETA_ACCESS) setCodeVerified(true)
+    const savedCode = window.sessionStorage.getItem(BETA_CODE_SESSION_KEY) || ''
+    const savedToken = window.localStorage.getItem(TESTER_TOKEN_KEY) || ''
+    if (REQUIRE_BETA_ACCESS && !savedCode) return undefined
+    const verifyAccess = REQUIRE_BETA_ACCESS
+      ? fetch(`${API_BASE}/api/beta/verify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: savedCode }) }).then(async (response) => {
+          const payload = await response.json().catch(() => ({}))
+          if (!response.ok || payload.verified !== true) throw new Error(payload.error || 'Private test password verification failed.')
+          if (!cancelled) setCodeVerified(true)
+        })
+      : Promise.resolve()
+    verifyAccess.then(async () => {
+      if (!savedToken) return
+      const headers = { Authorization: `Bearer ${savedToken}`, ...(savedCode ? { 'X-ARRAKIS-BETA-CODE': savedCode } : {}) }
+      const sessionResponse = await fetch(`${API_BASE}/api/testers/me`, { headers })
+      if (sessionResponse.ok && !cancelled) setAuthenticated(true)
+      else window.localStorage.removeItem(TESTER_TOKEN_KEY)
+    }).catch((requestError) => {
+      if (!cancelled) setError(requestError instanceof Error ? requestError.message : 'Could not verify the ARRAKIS tester session.')
     })
     return () => { cancelled = true }
   }, [])
 
-  async function handleSubmit(event) {
+  async function handleCodeSubmit(event) {
     event.preventDefault()
     if (!code.trim()) { setError('Enter the access code shared by the ARRAKIS team.'); return }
-    setBusy(true)
-    setError('')
-    try { await checkCode(code.trim()) }
+    setBusy(true); setError('')
+    try { await verifyCode(code.trim()) }
     catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'Access verification failed.') }
     finally { setBusy(false) }
   }
 
-  if (verified) return children
+  async function handleTesterSubmit(event) {
+    event.preventDefault()
+    if (!username.trim() || !password) { setError('Enter your tester username and password.'); return }
+    setBusy(true); setError('')
+    try {
+      const betaCode = window.sessionStorage.getItem(BETA_CODE_SESSION_KEY) || ''
+      const response = await fetch(`${API_BASE}/api/testers/${mode === 'register' ? 'register' : 'login'}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ARRAKIS-BETA-CODE': betaCode },
+        body: JSON.stringify({ username: username.trim(), password }),
+      })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok || !payload.token) throw new Error(payload.error || `Tester sign-in failed (HTTP ${response.status}).`)
+      window.localStorage.setItem(TESTER_TOKEN_KEY, payload.token)
+      setAuthenticated(true)
+      setError('')
+    } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'Tester sign-in failed.') }
+    finally { setBusy(false) }
+  }
+
+  if (authenticated) return children
   return (
     <div className="beta-access-screen">
       <section className="beta-access-card" aria-labelledby="beta-access-title">
         <div className="beta-access-mark">A<span>.</span></div>
-        <div className="beta-access-eyebrow">PRIVATE VOLUNTEER BETA</div>
+        <div className="beta-access-eyebrow">ARRAKIS PRIVATE TEST</div>
         <h1 id="beta-access-title">Welcome to ARRAKIS</h1>
-        <p>Enter the beta access code provided by the ARRAKIS team to open the simulated exchange.</p>
-        <form onSubmit={handleSubmit} className="beta-access-form">
-          <label htmlFor="beta-access-code">Access code</label>
-          <input id="beta-access-code" type="password" autoComplete="current-password" value={code} onChange={(event) => setCode(event.target.value)} placeholder="Enter your invitation code" maxLength={256} />
-          {error && <p className="beta-access-error" role="alert">{error}</p>}
-          <button type="submit" disabled={busy}>{busy ? 'Verifying…' : 'Enter ARRAKIS'}</button>
-        </form>
-        <p className="beta-access-footnote">Simulated balances only. No real funds, wallet connection, or on-chain orders.</p>
+        {!codeVerified ? <>
+          <p>Enter the shared ARRAKIS private test password.</p>
+          <form onSubmit={handleCodeSubmit} className="beta-access-form">
+            <label htmlFor="beta-access-code">Private test password</label>
+            <input id="beta-access-code" type="password" autoComplete="current-password" value={code} onChange={(event) => setCode(event.target.value)} placeholder="Enter private test password" maxLength={256} />
+            {error && <p className="beta-access-error" role="alert">{error}</p>}
+            <button type="submit" disabled={busy}>{busy ? 'Verifying…' : 'Unlock private test'}</button>
+          </form>
+        </> : <>
+          <p>{mode === 'register' ? 'The shared password admits you to the private test. Create your own tester username and password to keep your simulated account separate.' : 'Sign in to your individual ARRAKIS tester account.'}</p>
+          <form onSubmit={handleTesterSubmit} className="beta-access-form">
+            <label htmlFor="tester-username">Tester username</label>
+            <input id="tester-username" autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} minLength={3} maxLength={24} placeholder="3–24 letters, numbers or _" />
+            <label htmlFor="tester-password">Password</label>
+            <input id="tester-password" type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} minLength={10} maxLength={128} placeholder="At least 10 characters" />
+            {error && <p className="beta-access-error" role="alert">{error}</p>}
+            <button type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'register' ? 'Create tester account' : 'Sign in'}</button>
+          </form>
+          <button type="button" className="beta-access-switch" onClick={() => { setMode(mode === 'register' ? 'login' : 'register'); setError('') }}>{mode === 'register' ? 'Already registered? Sign in' : 'New tester? Create an account'}</button>
+        </>}
+        <p className="beta-access-footnote">Simulated trading only. Public wallet monitoring is read-only; no signing or on-chain orders.</p>
       </section>
     </div>
   )

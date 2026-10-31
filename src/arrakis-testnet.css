@@ -283,7 +283,7 @@
 .hl-market-option-icon .arrakis-token-icon { width: 21px; height: 21px; }
 
 
-/* Invite-only beta access gate */
+/* Shared-password private-test access gate */
 .beta-access-screen { min-height: 100vh; display: grid; place-items: center; padding: 24px; color: #f4f2ed; background: radial-gradient(ellipse at 50% 0%, #292116 0%, #0a0b0d 48%, #08090b 100%); }
 .beta-access-card { width: min(100%, 430px); border: 1px solid #302b22; border-radius: 18px; padding: 32px; background: rgba(17, 19, 24, .96); box-shadow: 0 24px 80px rgba(0,0,0,.38); }
 .beta-access-mark { color: #f4f2ed; font-size: 34px; font-weight: 850; letter-spacing: -.08em; }
@@ -299,3 +299,16 @@
 .beta-access-form button:disabled { opacity: .65; cursor: wait; }
 .beta-access-error { margin: 0; color: #ffaaa3; font-size: 12px; line-height: 1.5; }
 .beta-access-card .beta-access-footnote { margin-top: 22px; font-size: 10px; }
+
+/* Professional chart controls */
+.arrakis-chart-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 0;border-top:1px solid #20232a;border-bottom:1px solid #20232a;margin:10px 0}
+.arrakis-tool-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.arrakis-tool-group button,.arrakis-tool-group select{min-height:30px;padding:5px 9px;border:1px solid #30343d;border-radius:6px;background:#171a20;color:#c8cbd2;font:inherit;font-size:11px;cursor:pointer}
+.arrakis-tool-group button.active{border-color:#8a6528;color:#e2bd79;background:#211c14}
+.arrakis-tool-group button:hover,.arrakis-tool-group select:hover{border-color:#8a6528}
+.arrakis-indicator-toggle{display:flex;align-items:center;gap:5px;color:#b8bbc3;font-size:11px;white-space:nowrap}
+.arrakis-indicator-toggle input{accent-color:#14f195}
+.arrakis-measure-readout{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px;margin-top:8px;border:1px solid #5d4928;border-radius:6px;background:#19160f;color:#e2bd79;font-size:12px}
+.arrakis-measure-readout button{border:0;background:transparent;color:#f1d9a9;text-decoration:underline;cursor:pointer;font:inherit}
+@media(max-width:700px){.arrakis-chart-toolbar{align-items:flex-start}.arrakis-tool-group{width:100%}.arrakis-tool-group button,.arrakis-tool-group select{flex:1}.arrakis-measure-readout{align-items:flex-start;flex-direction:column}}
+.beta-access-switch { display: block; margin: 14px auto 0; padding: 8px; border: 0; background: transparent; color: #c59a50; font-size: 12px; cursor: pointer; }
