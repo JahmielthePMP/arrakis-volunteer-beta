@@ -1,15 +1,16 @@
+import { resolveProtectiveTrigger } from "./paper-execution.js";
+import {
+  assessCrossVenueAlignment,
+  MAX_CROSS_VENUE_RECEIPT_SKEW_MS,
+} from "./market-alignment.js";
 
 import "dotenv/config";
-import { mkdirSync } from "node:fs";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-// @ts-ignore Node 22.5+ provides this built-in SQLite module at runtime.
-import { DatabaseSync } from "node:sqlite";
 import express from "express";
 import cors from "cors";
 import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
+import { postgresPool, withPostgresTransaction } from "./postgres.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -19,112 +20,17 @@ if (process.env.NODE_ENV === "production" && !process.env.CORS_ORIGINS?.trim()) 
   throw new Error("CORS_ORIGINS must list the deployed frontend origin(s) in production.");
 }
 
-// Persistent server-side spread history. Node 22.5+ ships SQLite as a built-in module.
-// Keep at most 40,320 points (approximately seven days at 15-second sampling).
-const DATA_DIRECTORY = process.env.ARRAKIS_DATA_DIR
-  ? resolve(process.env.ARRAKIS_DATA_DIR)
-  : join(dirname(fileURLToPath(import.meta.url)), "..", "data");
-mkdirSync(DATA_DIRECTORY, { recursive: true });
-const SPREAD_HISTORY_DB = join(DATA_DIRECTORY, "arrakis.db");
+// PostgreSQL-backed history retention limits.
 const MAX_SPREAD_POINTS = 40_320;
-// At two venues sampled approximately every 15 seconds, this retains about seven days.
 const MAX_RISK_BOOK_SNAPSHOTS = 80_640;
+
 let lastRouteRequestAt = 0;
 let backgroundSpreadSampleRunning = false;
-const spreadDb = new DatabaseSync(SPREAD_HISTORY_DB);
-spreadDb.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA synchronous = FULL;
-  PRAGMA foreign_keys = ON;
-  PRAGMA busy_timeout = 3000;
-  CREATE TABLE IF NOT EXISTS spread_history (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    time INTEGER NOT NULL,
-    spread_pct REAL NOT NULL,
-    hyperliquid_mark REAL NOT NULL,
-    dydx_mark REAL NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS idx_spread_history_time ON spread_history(time);
-  CREATE TABLE IF NOT EXISTS risk_book_snapshots (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    symbol TEXT NOT NULL,
-    venue TEXT NOT NULL,
-    captured_at_ms INTEGER NOT NULL,
-    timestamp_source TEXT NOT NULL,
-    observed_at TEXT,
-    received_at TEXT,
-    http_response_date TEXT,
-    backend_clock_offset_ms REAL,
-    snapshot_age_ms REAL,
-    status TEXT NOT NULL,
-    best_bid REAL,
-    best_ask REAL,
-    spread_bps REAL,
-    bid_depth_usd_top5 REAL,
-    ask_depth_usd_top5 REAL,
-    bids_json TEXT NOT NULL,
-    asks_json TEXT NOT NULL,
-    error_message TEXT
-  );
-  CREATE INDEX IF NOT EXISTS idx_risk_book_snapshots_symbol_venue_id
-    ON risk_book_snapshots(symbol, venue, id);
-  CREATE TABLE IF NOT EXISTS simulated_orders (
-    id TEXT PRIMARY KEY,
-    created_at TEXT NOT NULL,
-    venue TEXT NOT NULL,
-    network TEXT NOT NULL,
-    symbol TEXT NOT NULL,
-    side TEXT NOT NULL,
-    requested_size REAL NOT NULL,
-    filled_size REAL NOT NULL,
-    average_fill_price REAL,
-    fee REAL NOT NULL,
-    slippage_bps REAL,
-    status TEXT NOT NULL,
-    result_json TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS idx_simulated_orders_created_at ON simulated_orders(created_at);
-  CREATE TABLE IF NOT EXISTS tester_users (
-    id TEXT PRIMARY KEY,
-    username TEXT NOT NULL COLLATE NOCASE UNIQUE,
-    password_hash TEXT NOT NULL,
-    password_salt TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    disabled INTEGER NOT NULL DEFAULT 0
-  );
-  CREATE TABLE IF NOT EXISTS tester_sessions (
-    token_hash TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES tester_users(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS idx_tester_sessions_user ON tester_sessions(user_id);
-  CREATE TABLE IF NOT EXISTS tester_accounts (
-    user_id TEXT PRIMARY KEY REFERENCES tester_users(id) ON DELETE CASCADE,
-    account_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS wallet_watchlist (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES tester_users(id) ON DELETE CASCADE,
-    chain TEXT NOT NULL,
-    address TEXT NOT NULL,
-    label TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    UNIQUE(user_id, chain, address)
-  );
-  CREATE INDEX IF NOT EXISTS idx_wallet_watchlist_user ON wallet_watchlist(user_id, created_at);
-  CREATE TABLE IF NOT EXISTS venue_account_watchlist (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES tester_users(id) ON DELETE CASCADE,
-    venue TEXT NOT NULL,
-    address TEXT NOT NULL,
-    label TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    UNIQUE(user_id, venue, address)
-  );
-  CREATE INDEX IF NOT EXISTS idx_venue_account_watchlist_user ON venue_account_watchlist(user_id, created_at);
-`);
+let shuttingDown = false;
+
+let sessionCleanupTask: Promise<void> | null = null;
+let spreadHistorySampleTask: Promise<void> | null = null;
+let paperMatcherTask: Promise<void> | null = null;
 
 type StoredSpreadPoint = {
   time: number;
@@ -133,24 +39,22 @@ type StoredSpreadPoint = {
   dydxMark: number;
 };
 
-const latestSpreadQuery = spreadDb.prepare(
-  "SELECT time FROM spread_history ORDER BY id DESC LIMIT 1",
-);
-const insertSpreadQuery = spreadDb.prepare(
-  "INSERT INTO spread_history (time, spread_pct, hyperliquid_mark, dydx_mark) VALUES (?, ?, ?, ?)",
-);
-const trimSpreadQuery = spreadDb.prepare(
-  "DELETE FROM spread_history WHERE id NOT IN (SELECT id FROM spread_history ORDER BY id DESC LIMIT ?)",
-);
+async function getStoredSpreadHistory(limit = 96): Promise<StoredSpreadPoint[]> {
+  const safeLimit = Math.max(1, Math.min(MAX_SPREAD_POINTS, Math.floor(limit)));
 
-function getStoredSpreadHistory(limit = 96): StoredSpreadPoint[] {
-  const rows = spreadDb.prepare(
-    "SELECT time, spread_pct, hyperliquid_mark, dydx_mark FROM spread_history ORDER BY id DESC LIMIT ?",
-  ).all(Math.max(1, Math.min(MAX_SPREAD_POINTS, Math.floor(limit)))) as Array<{
-    time: number;
-    spread_pct: number;
-    hyperliquid_mark: number;
-    dydx_mark: number;
+  const result = await postgresPool.query(
+    `SELECT time, spread_pct, hyperliquid_mark, dydx_mark
+     FROM spread_history
+     ORDER BY id DESC
+     LIMIT $1`,
+    [safeLimit],
+  );
+
+  const rows = result.rows as Array<{
+    time: string | number;
+    spread_pct: string | number;
+    hyperliquid_mark: string | number;
+    dydx_mark: string | number;
   }>;
 
   return rows.reverse().map((row) => ({
@@ -161,26 +65,53 @@ function getStoredSpreadHistory(limit = 96): StoredSpreadPoint[] {
   }));
 }
 
-function recordSpreadObservation(
+async function recordSpreadObservation(
   hyperliquidMark: number,
   dydxMark: number,
-): StoredSpreadPoint[] {
+): Promise<StoredSpreadPoint[]> {
   const now = Date.now();
-  const latest = latestSpreadQuery.get() as { time?: number } | undefined;
 
-  // Debounce overlapping dashboard clients: only one point every 12 seconds.
-  // Ignore a future-dated persisted timestamp if the machine clock was corrected
-  // backwards; otherwise a bad clock can suppress new history indefinitely.
-  if (latest && now >= Number(latest.time) && now - Number(latest.time) < 12_000) {
-    return getStoredSpreadHistory(96);
-  }
+  await withPostgresTransaction(async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(731942)");
 
-  const average = (hyperliquidMark + dydxMark) / 2;
-  const spreadPct = average > 0
-    ? (Math.abs(hyperliquidMark - dydxMark) / average) * 100
-    : 0;
-  insertSpreadQuery.run(now, spreadPct, hyperliquidMark, dydxMark);
-  trimSpreadQuery.run(MAX_SPREAD_POINTS);
+    const latestResult = await client.query(
+      "SELECT time FROM spread_history ORDER BY id DESC LIMIT 1",
+    );
+
+    const latest = latestResult.rows[0] as
+      | { time?: string | number }
+      | undefined;
+
+    if (
+      latest &&
+      now >= Number(latest.time) &&
+      now - Number(latest.time) < 12_000
+    ) {
+      return;
+    }
+
+    const average = (hyperliquidMark + dydxMark) / 2;
+    const spreadPct = average > 0
+      ? (Math.abs(hyperliquidMark - dydxMark) / average) * 100
+      : 0;
+    await client.query(
+      `INSERT INTO spread_history
+        (time, spread_pct, hyperliquid_mark, dydx_mark)
+       VALUES ($1, $2, $3, $4)`,
+      [now, spreadPct, hyperliquidMark, dydxMark],
+    );
+
+    await client.query(
+      `DELETE FROM spread_history
+       WHERE id NOT IN (
+         SELECT id FROM spread_history
+         ORDER BY id DESC
+         LIMIT $1
+       )`,
+      [MAX_SPREAD_POINTS],
+    );
+  });
+
   return getStoredSpreadHistory(96);
 }
 
@@ -265,12 +196,64 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const accountDefaults = () => ({ balances: { USDC: 5_000, ETH: 0.25, SOL: 5, BNB: 0.25 }, positions: [], orders: [], fills: [], faucetLastClaimAt: null });
 const createUserId = () => `tester_${randomBytes(12).toString("hex")}`;
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
-const userByName = spreadDb.prepare("SELECT id, username, password_hash, password_salt, disabled FROM tester_users WHERE username = ? COLLATE NOCASE");
-const insertUser = spreadDb.prepare("INSERT INTO tester_users (id, username, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?)");
-const insertSession = spreadDb.prepare("INSERT INTO tester_sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)");
-const sessionLookup = spreadDb.prepare("SELECT s.user_id, u.username FROM tester_sessions s JOIN tester_users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0");
-const accountLookup = spreadDb.prepare("SELECT account_json FROM tester_accounts WHERE user_id = ?");
-const accountUpsert = spreadDb.prepare("INSERT INTO tester_accounts (user_id, account_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET account_json = excluded.account_json, updated_at = excluded.updated_at");
+
+async function getTesterAccount(userId: string) {
+  const result = await postgresPool.query(
+    "SELECT account_json FROM tester_accounts WHERE user_id = $1",
+    [userId],
+  );
+
+  const row = result.rows[0] as { account_json: string } | undefined;
+  return row ? JSON.parse(row.account_json) : accountDefaults();
+}
+
+async function saveTesterAccount(
+  userId: string,
+  account: ReturnType<typeof accountDefaults>,
+  updatedAt = new Date().toISOString(),
+) {
+  await postgresPool.query(
+    `INSERT INTO tester_accounts (user_id, account_json, updated_at)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (user_id)
+     DO UPDATE SET
+       account_json = EXCLUDED.account_json,
+       updated_at = EXCLUDED.updated_at`,
+    [userId, JSON.stringify(account), updatedAt],
+  );
+}
+
+async function findTesterByUsername(username: string) {
+  const result = await postgresPool.query(
+    `SELECT id, username, password_hash, password_salt, disabled
+     FROM tester_users
+     WHERE LOWER(username) = LOWER($1)
+     LIMIT 1`,
+    [username],
+  );
+
+  return result.rows[0] as {
+    id: string;
+    username: string;
+    password_hash: string;
+    password_salt: string;
+    disabled: number;
+  } | undefined;
+}
+
+async function createTesterSession(userId: string) {
+  const token = randomBytes(32).toString("base64url");
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
+
+  await postgresPool.query(
+    `INSERT INTO tester_sessions (token_hash, user_id, created_at, expires_at)
+     VALUES ($1, $2, $3, $4)`,
+    [hashToken(token), userId, now.toISOString(), expiresAt],
+  );
+
+  return { token, expiresAt };
+}
 const loginAttempts = new Map<string, { startedAt: number; count: number }>();
 const testerRegistrationAttempts = new Map<string, { startedAt: number; count: number }>();
 const authenticatedRequestCounts = new Map<string, { startedAt: number; count: number }>();
@@ -284,16 +267,23 @@ setInterval(() => {
   pruneRateBuckets(testerRegistrationAttempts, 10 * 60_000);
   pruneRateBuckets(authenticatedRequestCounts, 2 * 60_000);
 }, 10 * 60_000).unref();
-setInterval(() => {
+const sessionCleanupTimer = setInterval(() => {
+  if (shuttingDown || sessionCleanupTask) return;
+
   const now = new Date().toISOString();
-  spreadDb.prepare("DELETE FROM tester_sessions WHERE expires_at <= ?").run(now);
-}, 60 * 60_000).unref();
-function issueTesterSession(userId: string) {
-  const token = randomBytes(32).toString("base64url");
-  const now = new Date();
-  insertSession.run(hashToken(token), userId, now.toISOString(), new Date(now.getTime() + SESSION_TTL_MS).toISOString());
-  return { token, expiresAt: new Date(now.getTime() + SESSION_TTL_MS).toISOString() };
-}
+
+  sessionCleanupTask = postgresPool
+    .query("DELETE FROM tester_sessions WHERE expires_at <= $1", [now])
+    .then(() => undefined)
+    .catch((error) => {
+      console.error("Tester session cleanup failed:", error);
+    })
+    .finally(() => {
+      sessionCleanupTask = null;
+    });
+}, 60 * 60_000);
+
+sessionCleanupTimer.unref();
 // Serialize authenticated requests per tester. Several browser polls/actions can
 // otherwise read the same JSON account snapshot and overwrite each other's
 // balance/position changes after asynchronous venue requests complete.
@@ -314,104 +304,307 @@ async function acquireTesterLock(userId: string): Promise<() => void> {
   };
 }
 
-function requireTester(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const authorization = req.get("Authorization") ?? "";
-  const token = authorization.match(/^Bearer ([A-Za-z0-9_-]{40,100})$/)?.[1] ?? "";
-  if (!token) return res.status(401).json({ error: "Tester sign-in required." });
-  const session = sessionLookup.get(hashToken(token), new Date().toISOString()) as { user_id: string; username: string } | undefined;
-  if (!session) return res.status(401).json({ error: "Tester session expired. Sign in again." });
-  const now = Date.now();
-  const current = authenticatedRequestCounts.get(session.user_id);
-  if (current && now - current.startedAt < 60_000 && current.count >= 120) return res.status(429).json({ error: "Tester API rate limit reached. Wait a minute and try again." });
-  const bucket = current && now - current.startedAt < 60_000 ? current : { startedAt: now, count: 0 };
-  bucket.count += 1; authenticatedRequestCounts.set(session.user_id, bucket);
-  res.locals.testerId = session.user_id;
-  res.locals.testerUsername = session.username;
-  void acquireTesterLock(session.user_id).then((release) => {
+async function requireTester(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction,
+) {
+  try {
+    const authorization = req.get("Authorization") ?? "";
+    const token = authorization.match(/^Bearer ([A-Za-z0-9_-]{40,100})$/)?.[1] ?? "";
+
+    if (!token) {
+      return res.status(401).json({ error: "Tester sign-in required." });
+    }
+
+    const result = await postgresPool.query(
+      `SELECT s.user_id, u.username
+       FROM tester_sessions s
+       JOIN tester_users u ON u.id = s.user_id
+       WHERE s.token_hash = $1
+         AND s.expires_at > $2
+         AND u.disabled = 0`,
+      [hashToken(token), new Date().toISOString()],
+    );
+
+    const session = result.rows[0] as
+      | { user_id: string; username: string }
+      | undefined;
+
+    if (!session) {
+      return res.status(401).json({
+        error: "Tester session expired. Sign in again.",
+      });
+    }
+
+    const now = Date.now();
+    const current = authenticatedRequestCounts.get(session.user_id);
+
+    if (
+      current &&
+      now - current.startedAt < 60_000 &&
+      current.count >= 120
+    ) {
+      return res.status(429).json({
+        error: "Tester API rate limit reached. Wait a minute and try again.",
+      });
+    }
+
+    const bucket =
+      current && now - current.startedAt < 60_000
+        ? current
+        : { startedAt: now, count: 0 };
+
+    bucket.count += 1;
+    authenticatedRequestCounts.set(session.user_id, bucket);
+
+    res.locals.testerId = session.user_id;
+    res.locals.testerUsername = session.username;
+
+    const release = await acquireTesterLock(session.user_id);
     let released = false;
+
     const releaseOnce = () => {
       if (released) return;
       released = true;
       release();
     };
+
     res.once("finish", releaseOnce);
     res.once("close", releaseOnce);
+
     next();
-  }).catch(next);
+  } catch (error) {
+    next(error);
+  }
 }
+
 const testerCredentialsSchema = z.object({
   username: z.string().trim().min(3).max(24).regex(/^[A-Za-z0-9_]+$/),
   password: z.string().min(10).max(128),
 });
-app.post("/api/testers/register", (req, res) => {
+app.post("/api/testers/register", async (req, res) => {
   const parsed = testerCredentialsSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "Username must be 3–24 letters, numbers or underscores; password must be at least 10 characters." });
+
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: "Username must be 3–24 letters, numbers or underscores; password must be at least 10 characters.",
+    });
+  }
+
   const { username, password } = parsed.data;
   const ip = req.ip || "unknown";
   const attempt = testerRegistrationAttempts.get(ip);
-  if (attempt && Date.now() - attempt.startedAt < 10 * 60_000 && attempt.count >= 20) return res.status(429).json({ error: "Too many tester registrations from this network. Try again later." });
-  const currentAttempt = attempt && Date.now() - attempt.startedAt < 10 * 60_000 ? attempt : { startedAt: Date.now(), count: 0 };
-  currentAttempt.count += 1; testerRegistrationAttempts.set(ip, currentAttempt);
+
+  if (
+    attempt &&
+    Date.now() - attempt.startedAt < 10 * 60_000 &&
+    attempt.count >= 20
+  ) {
+    return res.status(429).json({
+      error: "Too many tester registrations from this network. Try again later.",
+    });
+  }
+
+  const currentAttempt =
+    attempt && Date.now() - attempt.startedAt < 10 * 60_000
+      ? attempt
+      : { startedAt: Date.now(), count: 0 };
+
+  currentAttempt.count += 1;
+  testerRegistrationAttempts.set(ip, currentAttempt);
+
   const salt = randomBytes(16).toString("hex");
   const passwordHash = scryptSync(password, salt, 64).toString("hex");
   const id = createUserId();
+
+  const token = randomBytes(32).toString("base64url");
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
+
   try {
-    insertUser.run(id, username, passwordHash, salt, new Date().toISOString());
-    accountUpsert.run(id, JSON.stringify(accountDefaults()), new Date().toISOString());
-    const session = issueTesterSession(id);
-    return res.status(201).json({ tester: { id, username }, ...session });
+    await withPostgresTransaction(async (client) => {
+      await client.query(
+        `INSERT INTO tester_users
+          (id, username, password_hash, password_salt, created_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [id, username, passwordHash, salt, createdAt],
+      );
+
+      await client.query(
+        `INSERT INTO tester_accounts (user_id, account_json, updated_at)
+         VALUES ($1, $2, $3)`,
+        [id, JSON.stringify(accountDefaults()), createdAt],
+      );
+
+      await client.query(
+        `INSERT INTO tester_sessions
+          (token_hash, user_id, created_at, expires_at)
+         VALUES ($1, $2, $3, $4)`,
+        [hashToken(token), id, createdAt, expiresAt],
+      );
+    });
+
+    return res.status(201).json({
+      tester: { id, username },
+      token,
+      expiresAt,
+    });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Registration failed.";
-    if (message.includes("UNIQUE")) return res.status(409).json({ error: "That tester username is already taken." });
-    return res.status(500).json({ error: "Could not create tester account." });
+    const code =
+      error && typeof error === "object" && "code" in error
+        ? String(error.code)
+        : "";
+
+    if (code === "23505") {
+      return res.status(409).json({
+        error: "That tester username is already taken.",
+      });
+    }
+
+    console.error("Tester registration failed:", error);
+    return res.status(500).json({
+      error: "Could not create tester account.",
+    });
   }
 });
-app.post("/api/testers/login", (req, res) => {
+app.post("/api/testers/login", async (req, res) => {
   const parsed = testerCredentialsSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "Enter a valid tester username and password." });
+
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: "Enter a valid tester username and password.",
+    });
+  }
+
   const ip = `${req.ip || "unknown"}:${parsed.data.username.toLowerCase()}`;
   const now = Date.now();
   const attempt = loginAttempts.get(ip);
-  if (attempt && now - attempt.startedAt < 10 * 60_000 && attempt.count >= 8) return res.status(429).json({ error: "Too many sign-in attempts. Try again later." });
-  const user = userByName.get(parsed.data.username) as { id: string; username: string; password_hash: string; password_salt: string; disabled: number } | undefined;
-  const candidate = user ? scryptSync(parsed.data.password, user.password_salt, 64) : scryptSync(parsed.data.password, "arrakis-invalid-user-salt", 64);
-  const expected = user ? Buffer.from(user.password_hash, "hex") : Buffer.alloc(64);
-  const passwordMatches = candidate.length === expected.length && timingSafeEqual(candidate, expected);
-  if (!user || user.disabled !== 0 || !passwordMatches) {
-    const current = attempt && now - attempt.startedAt < 10 * 60_000 ? attempt : { startedAt: now, count: 0 };
-    current.count += 1; loginAttempts.set(ip, current);
-    return res.status(401).json({ error: "Incorrect tester username or password." });
+
+  if (
+    attempt &&
+    now - attempt.startedAt < 10 * 60_000 &&
+    attempt.count >= 8
+  ) {
+    return res.status(429).json({
+      error: "Too many sign-in attempts. Try again later.",
+    });
   }
-  loginAttempts.delete(ip);
-  const session = issueTesterSession(user.id);
-  return res.json({ tester: { id: user.id, username: user.username }, ...session });
+
+  try {
+    const user = await findTesterByUsername(parsed.data.username);
+
+    const candidate = user
+      ? scryptSync(parsed.data.password, user.password_salt, 64)
+      : scryptSync(parsed.data.password, "arrakis-invalid-user-salt", 64);
+
+    const expected = user
+      ? Buffer.from(user.password_hash, "hex")
+      : Buffer.alloc(64);
+
+    const passwordMatches =
+      candidate.length === expected.length &&
+      timingSafeEqual(candidate, expected);
+
+    if (!user || Number(user.disabled) !== 0 || !passwordMatches) {
+      const current =
+        attempt && now - attempt.startedAt < 10 * 60_000
+          ? attempt
+          : { startedAt: now, count: 0 };
+
+      current.count += 1;
+      loginAttempts.set(ip, current);
+
+      return res.status(401).json({
+        error: "Incorrect tester username or password.",
+      });
+    }
+
+    loginAttempts.delete(ip);
+
+    const session = await createTesterSession(user.id);
+
+    return res.json({
+      tester: { id: user.id, username: user.username },
+      ...session,
+    });
+  } catch (error) {
+    console.error("Tester login failed:", error);
+    return res.status(500).json({
+      error: "Could not sign in tester.",
+    });
+  }
 });
 app.get("/api/testers/me", requireTester, (_req, res) => res.json({ tester: { id: res.locals.testerId, username: res.locals.testerUsername } }));
-app.post("/api/testers/logout", requireTester, (req, res) => {
+app.post("/api/testers/logout", requireTester, async (req, res) => {
   const token = (req.get("Authorization") ?? "").slice(7);
-  spreadDb.prepare("DELETE FROM tester_sessions WHERE token_hash = ?").run(hashToken(token));
+
+  await postgresPool.query(
+    "DELETE FROM tester_sessions WHERE token_hash = $1",
+    [hashToken(token)],
+  );
+
   return res.json({ loggedOut: true });
 });
-app.get("/api/admin/testers", (req, res) => {
+app.get("/api/admin/testers", async (req, res) => {
   const expected = process.env.ARRAKIS_ADMIN_API_KEY?.trim() ?? "";
-  if (!expected) return res.status(503).json({ error: "Admin API is not configured." });
-  if (!codesMatch(req.get("X-ARRAKIS-ADMIN-KEY") ?? "", expected)) return res.status(401).json({ error: "Admin authorization required." });
-  const users = spreadDb.prepare("SELECT id, username, created_at FROM tester_users ORDER BY created_at DESC").all() as Array<{ id: string; username: string; created_at: string }>;
-  const testers = users.map((user) => {
-    const accountRow = accountLookup.get(user.id) as { account_json: string } | undefined;
-    const account = accountRow ? JSON.parse(accountRow.account_json) : accountDefaults();
-    return { id: user.id, username: user.username, createdAt: user.created_at, openPositions: (account.positions || []).length, openOrders: (account.orders || []).filter((order: any) => order.status === "OPEN").length, activityCount: (account.fills || []).length };
-  });
-  return res.json({ testers, total: testers.length, persistence: "server", executionEnabled: false });
+
+  if (!expected) {
+    return res.status(503).json({ error: "Admin API is not configured." });
+  }
+
+  if (!codesMatch(req.get("X-ARRAKIS-ADMIN-KEY") ?? "", expected)) {
+    return res.status(401).json({ error: "Admin authorization required." });
+  }
+
+  try {
+    const result = await postgresPool.query(
+      `SELECT
+         u.id,
+         u.username,
+         u.created_at,
+         a.account_json
+       FROM tester_users u
+       LEFT JOIN tester_accounts a ON a.user_id = u.id
+       ORDER BY u.created_at DESC`,
+    );
+
+    const testers = result.rows.map((row) => {
+      const account = row.account_json
+        ? JSON.parse(row.account_json)
+        : accountDefaults();
+
+      return {
+        id: row.id,
+        username: row.username,
+        createdAt: row.created_at,
+        openPositions: (account.positions || []).length,
+        openOrders: (account.orders || []).filter(
+          (order: any) => order.status === "OPEN",
+        ).length,
+        activityCount: (account.fills || []).length,
+      };
+    });
+
+    return res.json({
+      testers,
+      total: testers.length,
+      persistence: "server",
+      executionEnabled: false,
+    });
+  } catch (error) {
+    console.error("Admin tester overview failed:", error);
+    return res.status(500).json({ error: "Could not load tester overview." });
+  }
 });
 app.get("/api/tester/account", requireTester, async (_req, res) => {
   const account = await settlePendingLimitOrders(String(res.locals.testerId));
   return res.json({ account, mode: "paper", persistence: "server", executionEnabled: false });
 });
-app.post("/api/tester/faucet", requireTester, (_req, res) => {
+app.post("/api/tester/faucet", requireTester, async (_req, res) => {
   const userId = String(res.locals.testerId);
-  const row = accountLookup.get(userId) as { account_json: string } | undefined;
-  const account = row ? JSON.parse(row.account_json) : accountDefaults();
+ const account = await getTesterAccount(userId);
   const now = Date.now();
   if (account.faucetLastClaimAt && now - Date.parse(account.faucetLastClaimAt) < 24 * 60 * 60_000) {
     return res.status(429).json({ error: "Test funds can be claimed once every 24 hours.", nextClaimAt: new Date(Date.parse(account.faucetLastClaimAt) + 24 * 60 * 60_000).toISOString() });
@@ -420,7 +613,7 @@ app.post("/api/tester/faucet", requireTester, (_req, res) => {
   account.faucetLastClaimAt = new Date(now).toISOString();
   account.fills.unshift({ id: `faucet_${randomBytes(8).toString("hex")}`, event: "TEST FAUCET", pair: "USDC test grant", createdAt: account.faucetLastClaimAt, status: "CLAIMED", amount: 5_000 });
   account.fills = account.fills.slice(0, 200);
-  accountUpsert.run(userId, JSON.stringify(account), account.faucetLastClaimAt);
+  await saveTesterAccount(userId, account);
   return res.json({ account, grant: { USDC: 5_000 }, executionEnabled: false });
 });
 
@@ -434,8 +627,7 @@ app.post("/api/tester/swap", requireTester, async (req, res) => {
   if (!parsed.success || parsed.data.from === parsed.data.to) return res.status(400).json({ error: "Choose two different supported assets and a positive amount." });
   const { from, to, amount } = parsed.data;
   const userId = String(res.locals.testerId);
-  const row = accountLookup.get(userId) as { account_json: string } | undefined;
-  const account = row ? JSON.parse(row.account_json) : accountDefaults();
+ const account = await getTesterAccount(userId);
   if (Number(account.balances?.[from] || 0) < amount) return res.status(422).json({ error: `Insufficient available ${from} sandbox balance.` });
   try {
     const priceFor = async (asset: string) => {
@@ -456,8 +648,7 @@ app.post("/api/tester/swap", requireTester, async (req, res) => {
     const createdAt = new Date().toISOString();
     account.fills.unshift({ id: `swap_${randomBytes(10).toString("hex")}`, asset: from, pair: `${from}/${to}`, side: "SWAP", type: "SWAP", quantity: amount, price: fromPrice, notional: grossValue, fee, createdAt, status: "FILLED", received, receiveAsset: to });
     account.fills = account.fills.slice(0, 200);
-    accountUpsert.run(userId, JSON.stringify(account), createdAt);
-    return res.json({ account, quote: { from, to, amount, received, fromPrice, toPrice, fee, createdAt }, persistence: "server", executionEnabled: false });
+await saveTesterAccount(userId, account);    return res.json({ account, quote: { from, to, amount, received, fromPrice, toPrice, fee, createdAt }, persistence: "server", executionEnabled: false });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Sandbox swap failed.";
     return res.status(502).json({ error: message, executionEnabled: false });
@@ -566,50 +757,55 @@ type StoredRiskBookSnapshot = {
   errorMessage: string | null;
 };
 
-const insertRiskBookSnapshotQuery = spreadDb.prepare(`
-  INSERT INTO risk_book_snapshots (
-    symbol, venue, captured_at_ms, timestamp_source, observed_at, received_at,
-    http_response_date, backend_clock_offset_ms, snapshot_age_ms, status,
-    best_bid, best_ask, spread_bps, bid_depth_usd_top5, ask_depth_usd_top5,
-    bids_json, asks_json, error_message
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`);
-const trimRiskBookSnapshotsQuery = spreadDb.prepare(`
-  DELETE FROM risk_book_snapshots
-  WHERE id NOT IN (
-    SELECT id FROM risk_book_snapshots ORDER BY id DESC LIMIT ?
-  )
-`);
-
-function recordRiskBookSnapshot(
+async function recordRiskBookSnapshot(
   symbol: string,
   venue: string,
   book: OrderBookMetrics,
   errorMessage: string | null = null,
-): void {
-  // captured_at_ms is useful for diagnostics only. Insertion ID preserves capture
-  // order even if the machine's wall clock is skewed or is corrected later.
-  insertRiskBookSnapshotQuery.run(
-    symbol,
-    venue,
-    Date.now(),
-    book.timestampSource,
-    book.observedAt,
-    book.receivedAt,
-    book.httpResponseDate,
-    book.backendClockOffsetMs,
-    book.snapshotAgeMs,
-    book.status,
-    book.bestBid,
-    book.bestAsk,
-    book.spreadBps,
-    book.bidDepthUsdTop5,
-    book.askDepthUsdTop5,
-    JSON.stringify(book.bidsTop5),
-    JSON.stringify(book.asksTop5),
-    errorMessage,
-  );
-  trimRiskBookSnapshotsQuery.run(MAX_RISK_BOOK_SNAPSHOTS);
+): Promise<void> {
+  await withPostgresTransaction(async (client) => {
+    await client.query(
+      `INSERT INTO risk_book_snapshots (
+        symbol, venue, captured_at_ms, timestamp_source, observed_at, received_at,
+        http_response_date, backend_clock_offset_ms, snapshot_age_ms, status,
+        best_bid, best_ask, spread_bps, bid_depth_usd_top5, ask_depth_usd_top5,
+        bids_json, asks_json, error_message
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8, $9,
+        $10, $11, $12, $13, $14, $15, $16, $17, $18
+      )`,
+      [
+        symbol,
+        venue,
+        Date.now(),
+        book.timestampSource,
+        book.observedAt,
+        book.receivedAt,
+        book.httpResponseDate,
+        book.backendClockOffsetMs,
+        book.snapshotAgeMs,
+        book.status,
+        book.bestBid,
+        book.bestAsk,
+        book.spreadBps,
+        book.bidDepthUsdTop5,
+        book.askDepthUsdTop5,
+        JSON.stringify(book.bidsTop5),
+        JSON.stringify(book.asksTop5),
+        errorMessage,
+      ],
+    );
+
+    await client.query(
+      `DELETE FROM risk_book_snapshots
+       WHERE id NOT IN (
+         SELECT id FROM risk_book_snapshots
+         ORDER BY id DESC
+         LIMIT $1
+       )`,
+      [MAX_RISK_BOOK_SNAPSHOTS],
+    );
+  });
 }
 
 function parseStoredBookLevels(value: string): OrderBookLevel[] {
@@ -628,20 +824,24 @@ function parseStoredBookLevels(value: string): OrderBookLevel[] {
   }
 }
 
-function getStoredRiskBookSnapshots(
+async function getStoredRiskBookSnapshots(
   symbol: string,
   venue: string,
   limit: number,
-): StoredRiskBookSnapshot[] {
-  const rows = spreadDb.prepare(`
-    SELECT id, symbol, venue, captured_at_ms, timestamp_source, observed_at,
-      received_at, http_response_date, backend_clock_offset_ms, snapshot_age_ms,
-      status, best_bid, best_ask, spread_bps, bid_depth_usd_top5, ask_depth_usd_top5,
-      bids_json, asks_json, error_message
-    FROM risk_book_snapshots
-    WHERE symbol = ? AND venue = ?
-    ORDER BY id DESC LIMIT ?
-  `).all(symbol, venue, limit) as Array<Record<string, unknown>>;
+): Promise<StoredRiskBookSnapshot[]> {
+  const result = await postgresPool.query(
+  `SELECT id, symbol, venue, captured_at_ms, timestamp_source, observed_at,
+    received_at, http_response_date, backend_clock_offset_ms, snapshot_age_ms,
+    status, best_bid, best_ask, bid_depth_usd_top5, ask_depth_usd_top5,
+    bids_json, asks_json, error_message
+   FROM risk_book_snapshots
+   WHERE symbol = $1 AND venue = $2
+   ORDER BY id DESC
+   LIMIT $3`,
+  [symbol, venue, limit],
+);
+
+const rows = result.rows as Array<Record<string, unknown>>;
 
   return rows.map((row) => ({
     id: Number(row.id),
@@ -1009,6 +1209,21 @@ type VenueAdapter = {
 // venue implementation to call at each endpoint. New venues register one
 // adapter here and supply their own normalization functions. Only the two
 // adapters below are actually connected in this MVP.
+const marketFetchInFlight = new Map<string, Promise<NormalizedMarket[]>>();
+
+function fetchMarketsDeduplicated(adapterId: string, fetchMarkets: () => Promise<NormalizedMarket[]>) {
+  const existing = marketFetchInFlight.get(adapterId);
+  if (existing) return existing;
+
+  const request = fetchMarkets().finally(() => {
+    if (marketFetchInFlight.get(adapterId) === request) {
+      marketFetchInFlight.delete(adapterId);
+    }
+  });
+
+  marketFetchInFlight.set(adapterId, request);
+  return request;
+}
 const VENUE_ADAPTERS: Record<string, VenueAdapter> = {
   hyperliquid: {
     id: "hyperliquid",
@@ -1020,7 +1235,7 @@ const VENUE_ADAPTERS: Record<string, VenueAdapter> = {
     product: "perpetuals",
     supportStatus: "active",
     executionEnabled: false,
-    fetchMarkets: async () => {
+    fetchMarkets: () => fetchMarketsDeduplicated("hyperliquid", async () => {
       const markets = await getHyperliquidMarkets();
       return markets.map((market) => ({
         venue: "hyperliquid",
@@ -1033,8 +1248,9 @@ const VENUE_ADAPTERS: Record<string, VenueAdapter> = {
         openInterest: numeric(market.openInterest),
         priceChange24h: null,
         volume24h: numeric(market.volume24h),
-      }));
-    },
+          }));
+    }),
+
     fetchOrderBook: (baseAsset) => getHyperliquidOrderBook(baseAsset),
     marketSymbolForBase: (baseAsset) => baseAsset,
   },
@@ -1048,7 +1264,7 @@ const VENUE_ADAPTERS: Record<string, VenueAdapter> = {
     product: "perpetuals",
     supportStatus: "active",
     executionEnabled: false,
-    fetchMarkets: getDydxMarkets,
+    fetchMarkets: () => fetchMarketsDeduplicated("dydx", getDydxMarkets),
     fetchOrderBook: (baseAsset, marketSymbol) => getDydxOrderBook(marketSymbol || `${baseAsset}-USD`),
     marketSymbolForBase: (baseAsset, markets) =>
       markets.find((market) => market.venue === "dydx" && market.baseAsset.toUpperCase() === baseAsset.toUpperCase())?.symbol ?? `${baseAsset}-USD`,
@@ -1175,7 +1391,7 @@ async function sampleSpreadHistoryInBackground() {
       Number.isFinite(hyperPrice) && Number.isFinite(dydxPrice) &&
       hyperPrice > 0 && dydxPrice > 0
     ) {
-      recordSpreadObservation(hyperPrice, dydxPrice);
+    await recordSpreadObservation(hyperPrice, dydxPrice);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown market-data error";
@@ -1186,21 +1402,20 @@ async function sampleSpreadHistoryInBackground() {
 }
 
 // Maintain history if the dashboard is not actively polling /api/routes.
-setInterval(() => {
-  void sampleSpreadHistoryInBackground();
+const spreadHistorySampleTimer = setInterval(() => {
+  if (shuttingDown || spreadHistorySampleTask) return;
+
+  spreadHistorySampleTask = sampleSpreadHistoryInBackground()
+    .finally(() => {
+      spreadHistorySampleTask = null;
+    });
 }, 15_000);
+
+spreadHistorySampleTimer.unref();
 
 // Server-authoritative paper execution. This uses the same venue order-book
 // adapters and fill estimator as risk assessment; it never submits venue orders.
-const simulatedOrderInsert = spreadDb.prepare(`
-  INSERT INTO simulated_orders (
-    id, created_at, venue, network, symbol, side, requested_size,
-    filled_size, average_fill_price, fee, slippage_bps, status, result_json
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`);
-const simulatedOrderList = spreadDb.prepare(
-  "SELECT id, created_at, venue, network, symbol, side, requested_size, filled_size, average_fill_price, fee, slippage_bps, status, result_json FROM simulated_orders ORDER BY created_at DESC LIMIT ?",
-);
+
 
 function orderBookIsFresh(book: OrderBookMetrics, maxAgeMs = 15_000): boolean {
   if (book.status !== "available") return false;
@@ -1214,8 +1429,7 @@ function orderBookIsFresh(book: OrderBookMetrics, maxAgeMs = 15_000): boolean {
 }
 
 async function settlePendingLimitOrders(userId: string) {
-  const row = accountLookup.get(userId) as { account_json: string } | undefined;
-  const account = row ? JSON.parse(row.account_json) : accountDefaults();
+  const account = await getTesterAccount(userId);
   let changed = false;
   const orderDbUpdates: Array<{ order: any; status: string }> = [];
   const bookCache = new Map<string, Promise<OrderBookMetrics>>();
@@ -1275,7 +1489,7 @@ async function settlePendingLimitOrders(userId: string) {
         existingPosition.quantity = newQty;
         existingPosition.margin = Number(existingPosition.margin || 0) + margin;
       } else {
-        account.positions.unshift({ id: order.id, asset: baseAsset, pair: order.symbol, side: side === "buy" ? "LONG" : "SHORT", quantity: estimate.filledSize, entryPrice: estimate.averageFillPrice, leverage: order.leverage, takeProfit: order.takeProfit ?? null, stopLoss: order.stopLoss ?? null, margin, venue: order.venue, network: order.network, createdAt });
+        account.positions.unshift({ id: order.id, asset: baseAsset, pair: order.symbol, side: side === "buy" ? "LONG" : "SHORT", quantity: estimate.filledSize, entryPrice: estimate.averageFillPrice, leverage: order.leverage, takeProfit: order.takeProfit ?? null, stopLoss: order.stopLoss ?? null, assumedFeeBps: Number(order.assumedFeeBps ?? 5), margin, venue: order.venue, network: order.network, createdAt });
       }
 
       order.filledSize = totalFilled;
@@ -1303,47 +1517,142 @@ async function settlePendingLimitOrders(userId: string) {
     if (!adapter) continue;
     try {
       const book = await getCachedBook(adapter, String(position.asset), position.pair);
-      if (!orderBookIsFresh(book)) continue;
-      const mark = position.side === "LONG" ? Number(book.bestBid) : Number(book.bestAsk);
-      if (!Number.isFinite(mark) || mark <= 0) continue;
-      const hitTakeProfit = position.takeProfit != null && (position.side === "LONG" ? mark >= Number(position.takeProfit) : mark <= Number(position.takeProfit));
-      const hitStopLoss = position.stopLoss != null && (position.side === "LONG" ? mark <= Number(position.stopLoss) : mark >= Number(position.stopLoss));
-      if (!hitTakeProfit && !hitStopLoss) continue;
+      if (!orderBookIsFresh(book)) {
+        // Once a protective trigger fires, it is latched. A temporary stale
+        // feed must not silently clear the obligation to close the position.
+        if (position.protectiveStatus === "TRIGGERED_PENDING_CLOSE") {
+          position.protectiveLastAttemptAt = new Date().toISOString();
+          position.protectiveLastError = "Waiting for a fresh, verifiable order-book snapshot.";
+          changed = true;
+        }
+        continue;
+      }
+
+      const executablePrice = position.side === "LONG" ? Number(book.bestBid) : Number(book.bestAsk);
+      if (!Number.isFinite(executablePrice) || executablePrice <= 0) continue;
+
+      const latchedTrigger =
+        position.protectiveStatus === "TRIGGERED_PENDING_CLOSE"
+          ? position.protectiveTriggerKind
+          : null;
+      const triggerKind = resolveProtectiveTrigger(
+        position.side,
+        executablePrice,
+        position.takeProfit,
+        position.stopLoss,
+        latchedTrigger,
+      );
+
+      if (!triggerKind) continue;
+
+      const triggerDetectedAt = position.protectiveTriggeredAt || new Date().toISOString();
+      position.protectiveStatus = "TRIGGERED_PENDING_CLOSE";
+      position.protectiveTriggerKind = triggerKind;
+      position.protectiveTriggerPrice = triggerKind === "TAKE_PROFIT" ? position.takeProfit : position.stopLoss;
+      position.protectiveTriggeredAt = triggerDetectedAt;
+      position.protectiveLastAttemptAt = new Date().toISOString();
+      position.protectiveLastExecutablePrice = executablePrice;
+      changed = true;
+
       const closeSide = position.side === "LONG" ? "sell" : "buy";
-      const estimate = estimateOrderBookFill(book, closeSide, Number(position.quantity), 5);
-      if ("error" in estimate || estimate.filledSize <= 0) continue;
-      const closedFraction = estimate.filledSize / Number(position.quantity);
+      const closeFeeBps = Number.isFinite(Number(position.assumedFeeBps))
+        ? Math.max(0, Math.min(500, Number(position.assumedFeeBps)))
+        : 5;
+      const estimate = estimateOrderBookFill(book, closeSide, Number(position.quantity), closeFeeBps);
+      if ("error" in estimate || estimate.filledSize <= 0 || !estimate.averageFillPrice) {
+        position.protectiveLastError = "Protective trigger reached, but the current book has no executable close liquidity. Retrying automatically.";
+        continue;
+      }
+
+      const currentQuantity = Number(position.quantity);
+      const closedSize = Math.min(currentQuantity, Number(estimate.filledSize));
+      const closedFraction = closedSize / currentQuantity;
       const releasedMargin = Number(position.margin || 0) * closedFraction;
       const fee = Number(estimate.estimatedFee || 0);
-      const rawPnl = (Number(estimate.averageFillPrice) - Number(position.entryPrice)) * estimate.filledSize * (position.side === "LONG" ? 1 : -1);
+      const rawPnl = (Number(estimate.averageFillPrice) - Number(position.entryPrice)) * closedSize * (position.side === "LONG" ? 1 : -1);
       const realizedPnl = Math.max(-releasedMargin + fee, rawPnl);
       account.balances.USDC = Number(account.balances.USDC || 0) + releasedMargin + realizedPnl - fee;
-      if (closedFraction >= 0.999999) account.positions.splice(index, 1);
-      else account.positions[index] = { ...position, quantity: Number(position.quantity) - estimate.filledSize, margin: Number(position.margin || 0) - releasedMargin };
+
+      const remainingSize = Math.max(0, currentQuantity - closedSize);
+      const fullyClosed = remainingSize <= Math.max(1e-10, currentQuantity * 1e-9);
+      if (fullyClosed) {
+        account.positions.splice(index, 1);
+      } else {
+        account.positions[index] = {
+          ...position,
+          quantity: remainingSize,
+          margin: Math.max(0, Number(position.margin || 0) - releasedMargin),
+          protectiveStatus: "TRIGGERED_PENDING_CLOSE",
+          protectiveLastError: "Protective close partially filled. Remaining size will be retried automatically.",
+        };
+      }
+
       const createdAt = new Date().toISOString();
-      account.fills.unshift({ id: `auto_${randomBytes(8).toString("hex")}`, asset: position.asset, pair: position.pair, side: hitTakeProfit ? "TAKE PROFIT" : "STOP LOSS", type: "AUTO CLOSE", quantity: estimate.filledSize, price: estimate.averageFillPrice, notional: estimate.filledNotional, fee, pnl: realizedPnl, createdAt, status: closedFraction >= 0.999999 ? "CLOSED" : "PARTIALLY_CLOSED", venue: position.venue });
-      changed = true;
+      account.fills.unshift({
+        id: `auto_${randomBytes(8).toString("hex")}`,
+        asset: position.asset,
+        pair: position.pair,
+        side: triggerKind === "TAKE_PROFIT" ? "TAKE PROFIT" : "STOP LOSS",
+        type: "AUTO CLOSE",
+        quantity: closedSize,
+        price: estimate.averageFillPrice,
+        notional: estimate.filledNotional,
+        fee,
+        pnl: realizedPnl,
+        createdAt,
+        status: fullyClosed ? "CLOSED" : "PARTIALLY_CLOSED",
+        triggerStatus: fullyClosed ? "COMPLETED" : "TRIGGERED_PENDING_CLOSE",
+        venue: position.venue,
+      });
     } catch (error) {
+      if (position.protectiveStatus === "TRIGGERED_PENDING_CLOSE") {
+        position.protectiveLastAttemptAt = new Date().toISOString();
+        position.protectiveLastError = error instanceof Error ? error.message.slice(0, 240) : "Unknown protective-close error";
+        changed = true;
+      }
       console.warn("Paper TP/SL evaluation failed:", error instanceof Error ? error.message : "unknown error");
     }
   }
-  if (changed) {
-    account.fills = (account.fills || []).slice(0, 200);
-    const updatedAt = new Date().toISOString();
-    spreadDb.exec("BEGIN IMMEDIATE");
-    try {
-      for (const update of orderDbUpdates) {
-        const order = update.order;
-        spreadDb.prepare("UPDATE simulated_orders SET filled_size = ?, average_fill_price = ?, fee = ?, status = ?, result_json = ? WHERE id = ?")
-          .run(Number(order.filledSize || 0), order.averageFillPrice ?? null, Number(order.fee || 0), update.status, JSON.stringify({ ...order, testerId: userId }), order.id);
-      }
-      accountUpsert.run(userId, JSON.stringify(account), updatedAt);
-      spreadDb.exec("COMMIT");
-    } catch (error) {
-      spreadDb.exec("ROLLBACK");
-      throw error;
+
+if (changed) {
+  account.fills = (account.fills || []).slice(0, 200);
+  const updatedAt = new Date().toISOString();
+
+  await withPostgresTransaction(async (client) => {
+    for (const update of orderDbUpdates) {
+      const order = update.order;
+
+      await client.query(
+        `UPDATE simulated_orders
+         SET filled_size = $1,
+             average_fill_price = $2,
+             fee = $3,
+             status = $4,
+             result_json = $5
+         WHERE id = $6 AND user_id = $7`,
+        [
+          Number(order.filledSize || 0),
+          order.averageFillPrice ?? null,
+          Number(order.fee || 0),
+          update.status,
+          JSON.stringify({ ...order, testerId: userId }),
+          order.id,
+          userId,
+        ],
+      );
     }
-  }
+
+    await client.query(
+      `INSERT INTO tester_accounts (user_id, account_json, updated_at)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (user_id)
+       DO UPDATE SET
+         account_json = EXCLUDED.account_json,
+         updated_at = EXCLUDED.updated_at`,
+      [userId, JSON.stringify(account), updatedAt],
+    );
+  });
+}
   return account;
 }
 
@@ -1361,7 +1670,10 @@ async function runPaperMatchingCycle() {
   paperMatcherLastError = null;
   const cycleStartedAt = Date.now();
   try {
-    const users = spreadDb.prepare("SELECT user_id FROM tester_accounts").all() as Array<{ user_id: string }>;
+   const usersResult = await postgresPool.query(
+  "SELECT user_id FROM tester_accounts",
+);
+const users = usersResult.rows as Array<{ user_id: string }>;
     for (const { user_id: userId } of users) {
       let release: (() => void) | undefined;
       try {
@@ -1383,9 +1695,25 @@ async function runPaperMatchingCycle() {
     paperMatcherRunning = false;
   }
 }
-const paperMatcherTimer = setInterval(() => { void runPaperMatchingCycle(); }, paperMatchIntervalMs);
+function startBackgroundPaperMatchingCycle() {
+  if (shuttingDown || paperMatcherTask) return;
+
+  paperMatcherTask = runPaperMatchingCycle().finally(() => {
+    paperMatcherTask = null;
+  });
+}
+
+const paperMatcherTimer = setInterval(
+  startBackgroundPaperMatchingCycle,
+  paperMatchIntervalMs,
+);
 paperMatcherTimer.unref();
-setTimeout(() => { void runPaperMatchingCycle(); }, 1_000).unref();
+
+const initialPaperMatcherTimer = setTimeout(
+  startBackgroundPaperMatchingCycle,
+  1_000,
+);
+initialPaperMatcherTimer.unref();
 
 const simulatedOrderSchema = z.object({
   venue: z.string().trim().min(1).max(80),
@@ -1476,8 +1804,7 @@ app.post("/api/simulation/orders", requireTester, async (req, res) => {
       disclaimer: "Paper execution only. No wallet signing or live venue order was attempted.",
     };
     const userId = String(res.locals.testerId);
-    const accountRow = accountLookup.get(userId) as { account_json: string } | undefined;
-    const account = accountRow ? JSON.parse(accountRow.account_json) : accountDefaults();
+    const account = await getTesterAccount(userId);
     const filledNotional = Number(estimate.filledNotional || 0);
     const filledMargin = filledNotional / input.leverage;
     const requiredMargin = input.orderType === "limit" ? (Number(result.reservedMargin) + filledMargin) : filledMargin;
@@ -1488,27 +1815,59 @@ app.post("/api/simulation/orders", requireTester, async (req, res) => {
     }
     if (status !== "REJECTED" && totalDebit > 0) account.balances.USDC = Number(account.balances.USDC || 0) - totalDebit;
     if (estimate.filledSize > 0) {
-      account.positions.unshift({ id, asset: baseAsset, pair: market.symbol, side: input.side === "buy" ? "LONG" : "SHORT", quantity: estimate.filledSize, entryPrice: estimate.averageFillPrice, leverage: input.leverage, takeProfit: input.takeProfit ?? null, stopLoss: input.stopLoss ?? null, margin: filledMargin, venue: adapter.id, network: adapter.network, createdAt });
-      account.fills.unshift({ id, asset: baseAsset, pair: market.symbol, side: `OPEN ${input.side === "buy" ? "LONG" : "SHORT"}`, type: input.orderType.toUpperCase(), quantity: estimate.filledSize, price: estimate.averageFillPrice, notional: filledNotional, fee: estimate.estimatedFee, createdAt, status: "FILLED", leverage: input.leverage, venue: adapter.id });
+      account.positions.unshift({ id, asset: baseAsset, pair: market.symbol, side: input.side === "buy" ? "LONG" : "SHORT", quantity: estimate.filledSize, entryPrice: estimate.averageFillPrice, leverage: input.leverage, takeProfit: input.takeProfit ?? null, stopLoss: input.stopLoss ?? null, assumedFeeBps: input.assumedFeeBps, margin: filledMargin, venue: adapter.id, network: adapter.network, createdAt });
+      account.fills.unshift({ id, asset: baseAsset, pair: market.symbol, side: `OPEN ${input.side === "buy" ? "LONG" : "SHORT"}`, type: input.orderType.toUpperCase(), quantity: estimate.filledSize, price: estimate.averageFillPrice, notional: filledNotional, fee: estimate.estimatedFee, createdAt, status: estimate.fullyFilled ? "FILLED" : "PARTIALLY_FILLED", leverage: input.leverage, venue: adapter.id });
       account.fills = account.fills.slice(0, 200);
     }
     account.orders.unshift({ ...result, leverage: input.leverage, takeProfit: input.takeProfit ?? null, stopLoss: input.stopLoss ?? null, assumedFeeBps: input.assumedFeeBps });
     const activeOrders = account.orders.filter((order: any) => ["OPEN", "PARTIALLY_FILLED"].includes(order.status));
     const closedOrders = account.orders.filter((order: any) => !["OPEN", "PARTIALLY_FILLED"].includes(order.status));
     account.orders = [...activeOrders, ...closedOrders.slice(0, Math.max(0, 200 - activeOrders.length))];
-    spreadDb.exec("BEGIN IMMEDIATE");
-    try {
-      simulatedOrderInsert.run(id, createdAt, adapter.id, adapter.network, market.symbol, input.side,
-        input.size, estimate.filledSize, estimate.averageFillPrice, estimate.estimatedFee,
-        estimate.slippageBps, status, JSON.stringify({ ...result, testerId: userId }));
-      accountUpsert.run(userId, JSON.stringify(account), createdAt);
-      spreadDb.exec("COMMIT");
-    } catch (writeError) { spreadDb.exec("ROLLBACK"); throw writeError; }
-    return res.status(201).json({ ...result, account, persistence: "server", executionEnabled: false });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Paper execution failed.";
-    return res.status(502).json({ error: message, executionEnabled: false, mode: "paper" });
-  }
+   await withPostgresTransaction(async (client) => {
+  await client.query(
+    `INSERT INTO simulated_orders (
+      id, created_at, venue, network, symbol, side,
+      requested_size, filled_size, average_fill_price,
+      fee, slippage_bps, status, result_json, user_id
+    )
+    VALUES (
+      $1, $2, $3, $4, $5, $6, $7,
+      $8, $9, $10, $11, $12, $13, $14
+    )`,
+    [
+      id, createdAt, adapter.id, adapter.network,
+      market.symbol, input.side, input.size,
+      estimate.filledSize, estimate.averageFillPrice,
+      estimate.estimatedFee, estimate.slippageBps,
+      status, JSON.stringify({ ...result, testerId: userId }), userId,
+    ],
+  );
+
+  await client.query(
+    `INSERT INTO tester_accounts (user_id, account_json, updated_at)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (user_id)
+     DO UPDATE SET
+       account_json = EXCLUDED.account_json,
+       updated_at = EXCLUDED.updated_at`,
+    [userId, JSON.stringify(account), createdAt],
+  );
+});
+
+return res.status(201).json({
+  ...result,
+  account,
+  persistence: "server",
+  executionEnabled: false,
+});
+} catch (error) {
+  const message = error instanceof Error ? error.message : "Paper execution failed.";
+  return res.status(502).json({
+    error: message,
+    executionEnabled: false,
+    mode: "paper",
+  });
+}
 });
 
 app.get("/api/simulation/orders", requireTester, async (req, res) => {
@@ -1517,24 +1876,46 @@ app.get("/api/simulation/orders", requireTester, async (req, res) => {
   const account = await settlePendingLimitOrders(String(res.locals.testerId));
   res.json({ mode: "paper", persistence: "server", executionEnabled: false, orders: (account.orders || []).slice(0, limit) });
 });
-
-app.post("/api/simulation/orders/:orderId/cancel", requireTester, (req, res) => {
+app.post("/api/simulation/orders/:orderId/cancel", requireTester, async (req, res) => {
   const userId = String(res.locals.testerId);
-  const row = accountLookup.get(userId) as { account_json: string } | undefined;
-  const account = row ? JSON.parse(row.account_json) : accountDefaults();
+  const account = await getTesterAccount(userId);
   const order = (account.orders || []).find((item: any) => item.id === req.params.orderId);
   if (!order || !["OPEN", "PARTIALLY_FILLED"].includes(order.status) || order.orderType !== "limit") return res.status(404).json({ error: "Open limit order not found." });
   account.balances.USDC = Number(account.balances.USDC || 0) + Number(order.reservedMargin || 0) + Number(order.reservedFee || 0);
   order.status = "CANCELLED"; order.cancelledAt = new Date().toISOString();
-  spreadDb.prepare("UPDATE simulated_orders SET status = ?, result_json = ? WHERE id = ?").run("CANCELLED", JSON.stringify({ ...order, testerId: userId }), order.id);
-  accountUpsert.run(userId, JSON.stringify(account), order.cancelledAt);
+  await withPostgresTransaction(async (client) => {
+  const result = await client.query(
+    `UPDATE simulated_orders
+     SET status = $1, result_json = $2
+     WHERE id = $3 AND user_id = $4`,
+    [
+      "CANCELLED",
+      JSON.stringify({ ...order, testerId: userId }),
+      order.id,
+      userId,
+    ],
+  );
+
+  if (result.rowCount !== 1) {
+    throw new Error("Could not update the tester's simulated order.");
+  }
+
+  await client.query(
+    `INSERT INTO tester_accounts (user_id, account_json, updated_at)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (user_id)
+     DO UPDATE SET
+       account_json = EXCLUDED.account_json,
+       updated_at = EXCLUDED.updated_at`,
+    [userId, JSON.stringify(account), order.cancelledAt],
+  );
+});
   return res.json({ account, executionEnabled: false, persistence: "server" });
 });
 
 app.post("/api/simulation/positions/:positionId/close", requireTester, async (req, res) => {
   const userId = String(res.locals.testerId);
-  const row = accountLookup.get(userId) as { account_json: string } | undefined;
-  const account = row ? JSON.parse(row.account_json) : accountDefaults();
+  const account = await getTesterAccount(userId);
   const index = (account.positions || []).findIndex((position: any) => position.id === req.params.positionId);
   if (index < 0) return res.status(404).json({ error: "Open sandbox position not found.", executionEnabled: false });
   const position = account.positions[index];
@@ -1544,7 +1925,8 @@ app.post("/api/simulation/positions/:positionId/close", requireTester, async (re
     const book = await adapter.fetchOrderBook(position.asset, position.pair);
     if (!orderBookIsFresh(book)) return res.status(422).json({ error: "The venue order book is stale or its receipt time cannot be verified; the paper position remains open.", executionEnabled: false, timestampSource: book.timestampSource, snapshotAgeMs: book.snapshotAgeMs });
     const closeSide = position.side === "LONG" ? "sell" : "buy";
-    const estimate = estimateOrderBookFill(book, closeSide, Number(position.quantity), 5);
+    const closeFeeBps = Number.isFinite(Number(position.assumedFeeBps)) ? Math.max(0, Math.min(500, Number(position.assumedFeeBps))) : 5;
+    const estimate = estimateOrderBookFill(book, closeSide, Number(position.quantity), closeFeeBps);
     if ("error" in estimate || estimate.filledSize <= 0) return res.status(422).json({ error: "No executable paper liquidity is currently available; position remains open.", executionEnabled: false });
     const closedFraction = estimate.filledSize / Number(position.quantity);
     const releasedMargin = Number(position.margin || 0) * closedFraction;
@@ -1561,7 +1943,7 @@ app.post("/api/simulation/positions/:positionId/close", requireTester, async (re
     const createdAt = new Date().toISOString();
     account.fills.unshift({ id: `close_${randomBytes(10).toString("hex")}`, asset: position.asset, pair: position.pair, side: "MANUAL CLOSE", type: "MARKET", quantity: estimate.filledSize, price: estimate.averageFillPrice, notional: estimate.filledNotional, fee, pnl: realizedPnl, createdAt, status: estimate.fullyFilled ? "CLOSED" : "PARTIALLY_CLOSED", venue: position.venue });
     account.fills = account.fills.slice(0, 200);
-    accountUpsert.run(userId, JSON.stringify(account), createdAt);
+    await saveTesterAccount(userId, account, createdAt);
     return res.json({ account, closedSize: estimate.filledSize, remainingSize: Math.max(0, Number(position.quantity) - estimate.filledSize), realizedPnl, fee, executionEnabled: false, persistence: "server" });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Paper close failed.";
@@ -1579,30 +1961,91 @@ function isValidWalletAddress(chain: string, address: string): boolean {
   if (chain === "solana") return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address);
   return /^0x[a-fA-F0-9]{40}$/.test(address);
 }
-app.get("/api/wallets/watchlist", requireTester, (req, res) => {
-  const wallets = spreadDb.prepare("SELECT id, chain, address, label, created_at AS createdAt FROM wallet_watchlist WHERE user_id = ? ORDER BY created_at DESC").all(String(res.locals.testerId));
-  res.json({ wallets, mode: "read_only", signingEnabled: false, executionEnabled: false });
+app.get("/api/wallets/watchlist", requireTester, async (req, res) => {
+  const result = await postgresPool.query(
+    `SELECT id, chain, address, label, created_at AS "createdAt"
+     FROM wallet_watchlist
+     WHERE user_id = $1
+     ORDER BY created_at DESC`,
+    [String(res.locals.testerId)],
+  );
+
+  res.json({
+    wallets: result.rows,
+    mode: "read_only",
+    signingEnabled: false,
+    executionEnabled: false,
+  });
 });
-app.post("/api/wallets/watchlist", requireTester, (req, res) => {
+app.post("/api/wallets/watchlist", requireTester, async (req, res) => {
   const parsed = walletAddressSchema.safeParse(req.body);
-  if (!parsed.success || !isValidWalletAddress(parsed.data.chain, parsed.data.address)) return res.status(400).json({ error: "Provide a valid Solana or EVM address, supported chain and label.", supportedChains: walletChainSchema.options });
+
+  if (!parsed.success || !isValidWalletAddress(parsed.data.chain, parsed.data.address)) {
+    return res.status(400).json({
+      error: "Provide a valid Solana or EVM address, supported chain and label.",
+      supportedChains: walletChainSchema.options,
+    });
+  }
+
   const userId = String(res.locals.testerId);
-  const count = spreadDb.prepare("SELECT COUNT(*) AS count FROM wallet_watchlist WHERE user_id = ?").get(userId) as { count: number };
-  if (Number(count.count) >= 50) return res.status(429).json({ error: "A tester can watch up to 50 public wallets." });
+
+  const countResult = await postgresPool.query(
+    "SELECT COUNT(*) AS count FROM wallet_watchlist WHERE user_id = $1",
+    [userId],
+  );
+
+  if (Number(countResult.rows[0].count) >= 50) {
+    return res.status(429).json({
+      error: "A tester can watch up to 50 public wallets.",
+    });
+  }
+
   const id = `wallet_${randomBytes(10).toString("hex")}`;
   const createdAt = new Date().toISOString();
+
   try {
-    spreadDb.prepare("INSERT INTO wallet_watchlist (id, user_id, chain, address, label, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, userId, parsed.data.chain, parsed.data.address, parsed.data.label, createdAt);
+    await postgresPool.query(
+      `INSERT INTO wallet_watchlist
+       (id, user_id, chain, address, label, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [id, userId, parsed.data.chain, parsed.data.address, parsed.data.label, createdAt],
+    );
   } catch (error) {
-    if (error instanceof Error && error.message.includes("UNIQUE")) return res.status(409).json({ error: "That address is already on this tester's watchlist for the selected chain." });
+    if (error && typeof error === "object" && "code" in error && error.code === "23505") {
+      return res.status(409).json({
+        error: "That address is already on this tester's watchlist for the selected chain.",
+      });
+    }
+
+    console.error("Wallet watchlist insert failed:", error);
     return res.status(500).json({ error: "Could not save wallet to watchlist." });
   }
-  return res.status(201).json({ wallet: { id, ...parsed.data, createdAt }, mode: "read_only", signingEnabled: false, executionEnabled: false });
+
+  return res.status(201).json({
+    wallet: { id, ...parsed.data, createdAt },
+    mode: "read_only",
+    signingEnabled: false,
+    executionEnabled: false,
+  });
 });
-app.delete("/api/wallets/watchlist/:walletId", requireTester, (req, res) => {
-  const result = spreadDb.prepare("DELETE FROM wallet_watchlist WHERE id = ? AND user_id = ?").run(String(req.params.walletId), String(res.locals.testerId));
-  if (Number(result.changes) === 0) return res.status(404).json({ error: "Wallet not found in this tester's watchlist." });
-  return res.json({ removed: true, signingEnabled: false, executionEnabled: false });
+app.delete("/api/wallets/watchlist/:walletId", requireTester, async (req, res) => {
+  const result = await postgresPool.query(
+    `DELETE FROM wallet_watchlist
+     WHERE id = $1 AND user_id = $2`,
+    [String(req.params.walletId), String(res.locals.testerId)],
+  );
+
+  if (result.rowCount === 0) {
+    return res.status(404).json({
+      error: "Wallet not found in this tester's watchlist.",
+    });
+  }
+
+  return res.json({
+    removed: true,
+    signingEnabled: false,
+    executionEnabled: false,
+  });
 });
 
 const venueAccountSchema = z.object({
@@ -1610,30 +2053,90 @@ const venueAccountSchema = z.object({
   address: z.string().trim().regex(/^0x[a-fA-F0-9]{40}$/),
   label: z.string().trim().min(1).max(48),
 });
-app.get("/api/venue-accounts/watchlist", requireTester, (req, res) => {
-  const accounts = spreadDb.prepare("SELECT id, venue, address, label, created_at AS createdAt FROM venue_account_watchlist WHERE user_id = ? ORDER BY created_at DESC").all(String(res.locals.testerId));
-  res.json({ accounts, mode: "read_only", signingEnabled: false, executionEnabled: false });
+app.get("/api/venue-accounts/watchlist", requireTester, async (req, res) => {
+  const result = await postgresPool.query(
+    `SELECT id, venue, address, label, created_at AS "createdAt"
+     FROM venue_account_watchlist
+     WHERE user_id = $1
+     ORDER BY created_at DESC`,
+    [String(res.locals.testerId)],
+  );
+
+  res.json({
+    accounts: result.rows,
+    mode: "read_only",
+    signingEnabled: false,
+    executionEnabled: false,
+  });
 });
-app.post("/api/venue-accounts/watchlist", requireTester, (req, res) => {
+app.post("/api/venue-accounts/watchlist", requireTester, async (req, res) => {
   const parsed = venueAccountSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "Provide a valid Hyperliquid EVM address and label. Other venue account adapters are not enabled in this release." });
+
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: "Provide a valid Hyperliquid EVM address and label. Other venue account adapters are not enabled in this release.",
+    });
+  }
+
   const userId = String(res.locals.testerId);
-  const count = spreadDb.prepare("SELECT COUNT(*) AS count FROM venue_account_watchlist WHERE user_id = ?").get(userId) as { count: number };
-  if (Number(count.count) >= 25) return res.status(429).json({ error: "A tester can watch up to 25 venue accounts." });
+
+  const countResult = await postgresPool.query(
+    "SELECT COUNT(*) AS count FROM venue_account_watchlist WHERE user_id = $1",
+    [userId],
+  );
+
+  if (Number(countResult.rows[0].count) >= 25) {
+    return res.status(429).json({
+      error: "A tester can watch up to 25 venue accounts.",
+    });
+  }
+
   const id = `venueacct_${randomBytes(10).toString("hex")}`;
   const createdAt = new Date().toISOString();
+
   try {
-    spreadDb.prepare("INSERT INTO venue_account_watchlist (id, user_id, venue, address, label, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, userId, parsed.data.venue, parsed.data.address, parsed.data.label, createdAt);
+    await postgresPool.query(
+      `INSERT INTO venue_account_watchlist
+       (id, user_id, venue, address, label, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [id, userId, parsed.data.venue, parsed.data.address, parsed.data.label, createdAt],
+    );
   } catch (error) {
-    if (error instanceof Error && error.message.includes("UNIQUE")) return res.status(409).json({ error: "That venue account is already on this tester's watchlist." });
+    if (error && typeof error === "object" && "code" in error && error.code === "23505") {
+      return res.status(409).json({
+        error: "That venue account is already on this tester's watchlist.",
+      });
+    }
+
+    console.error("Venue account watchlist insert failed:", error);
     return res.status(500).json({ error: "Could not save venue account." });
   }
-  return res.status(201).json({ account: { id, ...parsed.data, createdAt }, mode: "read_only", signingEnabled: false, executionEnabled: false });
+
+  return res.status(201).json({
+    account: { id, ...parsed.data, createdAt },
+    mode: "read_only",
+    signingEnabled: false,
+    executionEnabled: false,
+  });
 });
-app.delete("/api/venue-accounts/watchlist/:accountId", requireTester, (req, res) => {
-  const result = spreadDb.prepare("DELETE FROM venue_account_watchlist WHERE id = ? AND user_id = ?").run(String(req.params.accountId), String(res.locals.testerId));
-  if (Number(result.changes) === 0) return res.status(404).json({ error: "Venue account not found in this tester's watchlist." });
-  return res.json({ removed: true, signingEnabled: false, executionEnabled: false });
+app.delete("/api/venue-accounts/watchlist/:accountId", requireTester, async (req, res) => {
+  const result = await postgresPool.query(
+    `DELETE FROM venue_account_watchlist
+     WHERE id = $1 AND user_id = $2`,
+    [String(req.params.accountId), String(res.locals.testerId)],
+  );
+
+  if (result.rowCount === 0) {
+    return res.status(404).json({
+      error: "Venue account not found in this tester's watchlist.",
+    });
+  }
+
+  return res.json({
+    removed: true,
+    signingEnabled: false,
+    executionEnabled: false,
+  });
 });
 async function readHyperliquidAccount(address: string) {
   const endpoint = process.env.ARRAKIS_HYPERLIQUID_NETWORK === "testnet" ? "https://api.hyperliquid-testnet.xyz/info" : "https://api.hyperliquid.xyz/info";
@@ -1667,7 +2170,21 @@ async function readHyperliquidAccount(address: string) {
   };
 }
 app.get("/api/venue-accounts/watchlist/states", requireTester, async (req, res) => {
-  const accounts = spreadDb.prepare("SELECT id, venue, address, label FROM venue_account_watchlist WHERE user_id = ? ORDER BY created_at DESC").all(String(res.locals.testerId)) as Array<{ id: string; venue: string; address: string; label: string }>;
+   const accountResult = await postgresPool.query(
+    `SELECT id, venue, address, label
+     FROM venue_account_watchlist
+     WHERE user_id = $1
+     ORDER BY created_at DESC`,
+    [String(res.locals.testerId)],
+  );
+
+  const accounts = accountResult.rows as Array<{
+    id: string;
+    venue: string;
+    address: string;
+    label: string;
+  }>;
+
   const results = await Promise.all(accounts.map(async (account) => {
     try { return { ...account, ...(await readHyperliquidAccount(account.address)) }; }
     catch (error) { return { ...account, status: "unavailable", error: error instanceof Error ? error.message : "Account query failed", observedAt: new Date().toISOString() }; }
@@ -1699,7 +2216,20 @@ async function readWalletNativeBalance(chain: string, address: string) {
   } finally { clearTimeout(timeout); }
 }
 app.get("/api/wallets/watchlist/balances", requireTester, async (req, res) => {
-  const wallets = spreadDb.prepare("SELECT id, chain, address, label FROM wallet_watchlist WHERE user_id = ? ORDER BY created_at DESC").all(String(res.locals.testerId)) as Array<{ id: string; chain: string; address: string; label: string }>;
+    const walletResult = await postgresPool.query(
+    `SELECT id, chain, address, label
+     FROM wallet_watchlist
+     WHERE user_id = $1
+     ORDER BY created_at DESC`,
+    [String(res.locals.testerId)],
+  );
+
+  const wallets = walletResult.rows as Array<{
+    id: string;
+    chain: string;
+    address: string;
+    label: string;
+  }>;
   const results = await Promise.all(wallets.map(async (wallet) => {
     try { return { ...wallet, ...(await readWalletNativeBalance(wallet.chain, wallet.address)) }; }
     catch (error) { return { ...wallet, status: "unavailable", error: error instanceof Error ? error.message : "RPC request failed", observedAt: new Date().toISOString() }; }
@@ -1924,13 +2454,13 @@ app.post("/api/risk-assessment", async (req, res) => {
     const venue = adapterEntries[index].id;
     try {
       if (result.status === "fulfilled") {
-        recordRiskBookSnapshot(baseAsset, venue, result.value);
+        await recordRiskBookSnapshot(baseAsset, venue, result.value);
       } else {
         const message = result.reason instanceof Error ? result.reason.message : "Unknown upstream error";
-        recordRiskBookSnapshot(baseAsset, venue, { ...EMPTY_ORDER_BOOK }, message);
+        await recordRiskBookSnapshot(baseAsset, venue, { ...EMPTY_ORDER_BOOK }, message);
       }
     } catch (storageError) {
-      const message = storageError instanceof Error ? storageError.message : "Unknown SQLite error";
+      const message = storageError instanceof Error ? storageError.message : "Unknown storage error";
       warnings.push(`Could not persist ${venue} risk-backtest sample: ${message}`);
       console.error(`Could not persist ${venue} risk-backtest sample:`, message);
     }
@@ -2165,9 +2695,27 @@ app.post("/api/risk-assessment", async (req, res) => {
     };
   }
 
-  const assessments = adapterEntries.map((adapter, index) =>
+   const assessments = adapterEntries.map((adapter, index) =>
     assessVenue(adapter.id, adapter.network, bookResults[index]),
   );
+
+  const alignment = assessCrossVenueAlignment(
+    assessments.map((assessment) => assessment.orderbook?.receivedAt ?? null),
+  );
+
+  const {
+    crossVenueSnapshotsAligned,
+    receiptSkewMs,
+  } = alignment;
+
+  if (!crossVenueSnapshotsAligned) {
+    warnings.push(
+      receiptSkewMs === null
+        ? "Venue comparison withheld: one or more order-book snapshots have no valid receipt timestamp."
+        : `Venue comparison withheld: snapshot receipt times differ by ${Math.round(receiptSkewMs)} ms, above the ${MAX_CROSS_VENUE_RECEIPT_SKEW_MS} ms limit.`,
+    );
+  }
+
   const fullyFilledEstimates = assessments.flatMap((assessment) => {
     const estimate = assessment.estimate;
     if (!estimate || !("fullyFilled" in estimate) || !estimate.fullyFilled || !("totalCashflow" in estimate)) return [];
@@ -2213,21 +2761,29 @@ app.post("/api/risk-assessment", async (req, res) => {
       ["requested_size_above_limit", "insufficient_visible_depth", "estimated_slippage_above_threshold", "bid_ask_spread_above_threshold"].includes(flag.code),
     );
     const allRegisteredVenuesFullyCovered = fullyFilledEstimates.length === assessments.length;
-    const decisionReady = !hasDataQualityConcerns && !hasRiskThresholdFlags && allRegisteredVenuesFullyCovered;
+    const decisionReady = !hasDataQualityConcerns &&
+  !hasRiskThresholdFlags &&
+  allRegisteredVenuesFullyCovered &&
+  crossVenueSnapshotsAligned;
     const hyperCashflow = fullyFilledEstimates.find((entry) => entry.venue === "hyperliquid")?.totalCashflow ?? null;
     const dydxCashflow = fullyFilledEstimates.find((entry) => entry.venue === "dydx")?.totalCashflow ?? null;
     const modelledVenue = absoluteDifference < 0.005 ? "similar_estimated_cost" : best.venue;
     comparison = {
       comparable: true,
       decisionReady,
-      dataQualityStatus: hasNetworkMismatch ? "network_mismatch" : hasDataQualityConcerns ? "review_required" : "within_configured_data_checks",
+      dataQualityStatus: hasNetworkMismatch
+  ? "network_mismatch"
+  : hasDataQualityConcerns || !crossVenueSnapshotsAligned
+    ? "review_required"
+    : "within_configured_data_checks",
       networkComparable: !hasNetworkMismatch,
       networkMismatch: hasNetworkMismatch ? assessments.map((assessment) => ({ venue: assessment.venue, network: assessment.network })) : [],
       side,
       size,
       assumedFeeBps,
-      candidateCount: assessments.length,
-      eligibleVenueCount: fullyFilledEstimates.length,
+           crossVenueSnapshotsAligned,
+      maxAllowedReceiptSkewMs: MAX_CROSS_VENUE_RECEIPT_SKEW_MS,
+      observedReceiptSkewMs: receiptSkewMs === null ? null : Math.round(receiptSkewMs),
       // Never return a candidate ranking when risk/data-quality gates fail.
       // `totalCashflow` means buy outlay for buys, but net proceeds for sells,
       // so a sell's max-cashflow venue is not a "lower-cost" venue.
@@ -2246,7 +2802,15 @@ app.post("/api/risk-assessment", async (req, res) => {
           ? "similar_estimated_cost"
           : side === "buy" ? "lower_buy_outlay" : "higher_net_sell_proceeds"
         : "review_required",
-      reason: hasNetworkMismatch ? "Venue networks differ; cross-network quotes are not ranked as one comparable execution route." : !allRegisteredVenuesFullyCovered ? "At least one registered venue lacks a full-fill estimate." : null,
+      reason: hasNetworkMismatch
+  ? "Venue networks differ; cross-network quotes are not ranked as one comparable execution route."
+  : !crossVenueSnapshotsAligned
+    ? receiptSkewMs === null
+      ? "One or more venue snapshots have no valid receipt timestamp."
+      : `Venue snapshot receipt times differ by ${Math.round(receiptSkewMs)} ms, exceeding the ${MAX_CROSS_VENUE_RECEIPT_SKEW_MS} ms limit.`
+    : !allRegisteredVenuesFullyCovered
+      ? "At least one registered venue lacks a full-fill estimate."
+      : null,
       note: decisionReady
         ? (side === "buy"
             ? "Lower estimated total cashflow means lower modeled buy outlay. Indicative only; this is not an executable route."
@@ -2296,7 +2860,7 @@ app.post("/api/risk-assessment", async (req, res) => {
  * uses raw top-five snapshots recorded by /api/risk-assessment after this
  * endpoint was installed. It never submits orders or labels a venue executable.
  */
-app.post("/api/risk-backtest", (req, res) => {
+app.post("/api/risk-backtest", async (req, res) => {
   const requestSchema = z.object({
     symbol: z.string().trim().min(1).max(20).regex(/^[A-Za-z0-9-]+$/).default("SOL"),
     side: z.enum(["buy", "sell"]).default("buy"),
@@ -2457,12 +3021,18 @@ app.post("/api/risk-backtest", (req, res) => {
       };
     };
 
-    const venueReplays = Object.values(VENUE_ADAPTERS).map((adapter) => ({
-      venue: adapter.id,
-      replay: getStoredRiskBookSnapshots(symbol, adapter.id, input.samples).map(runOneSample),
-    }));
+    const venueReplays = await Promise.all(
+  Object.values(VENUE_ADAPTERS).map(async (adapter) => ({
+    venue: adapter.id,
+    replay: (await getStoredRiskBookSnapshots(
+      symbol,
+      adapter.id,
+      input.samples,
+    )).map(runOneSample),
+  })),
+);
 
-    const spreadPoints = getStoredSpreadHistory(input.spreadHistorySamples);
+  const spreadPoints = await getStoredSpreadHistory(input.spreadHistorySamples);
     const historicalMarkSpreadBps = spreadPoints
       .map((point) => point.spreadPct * 100)
       .filter((value) => Number.isFinite(value) && value >= 0);
@@ -2526,7 +3096,7 @@ app.post("/api/risk-backtest", (req, res) => {
       generatedAt: new Date().toISOString(),
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown SQLite error";
+    const message = error instanceof Error ? error.message : "Unknown storage error";
     console.error("Risk backtest failed:", message);
     return res.status(500).json({
       error: "Unable to replay historical risk data.",
@@ -2654,9 +3224,9 @@ app.get("/api/routes", async (req, res) => {
         Number.isFinite(hyperPrice) && Number.isFinite(dydxPrice) &&
         hyperPrice > 0 && dydxPrice > 0
       ) {
-        spreadHistory = recordSpreadObservation(hyperPrice, dydxPrice);
+        spreadHistory = await recordSpreadObservation(hyperPrice, dydxPrice);
       } else {
-        spreadHistory = getStoredSpreadHistory(96);
+       spreadHistory = await getStoredSpreadHistory(96);
       }
     } catch (historyError) {
       console.error("Spread history persistence failed:", historyError);
@@ -2707,7 +3277,7 @@ app.get("/api/routes", async (req, res) => {
     let historyReadWarning: string | null = null;
 
     try {
-      savedSpreadHistory = getStoredSpreadHistory(96).map((point) => ({
+      savedSpreadHistory = (await getStoredSpreadHistory(96)).map((point) => ({
         time: point.time,
         spreadPct: point.spreadPct,
       }));
@@ -3521,6 +4091,67 @@ app.post("/api/assistant", async (req, res) => {
 });
 // --------------------------------------------------------------------------
 
-app.listen(port, "0.0.0.0", () => {
+const server = app.listen(port, "0.0.0.0", () => {
   console.log(`ARRAKIS API listening on port ${port}`);
+});
+
+async function shutdown(signal: NodeJS.Signals): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  console.log(`Received ${signal}. Starting graceful shutdown...`);
+
+  // Stop all background timers before closing database connections.
+  clearInterval(sessionCleanupTimer);
+  clearInterval(spreadHistorySampleTimer);
+  clearInterval(paperMatcherTimer);
+  clearTimeout(initialPaperMatcherTimer);
+
+  const forceExitTimer = setTimeout(() => {
+    console.error("Graceful shutdown timed out. Forcing process exit.");
+    process.exit(1);
+  }, 10_000);
+
+  try {
+    // Stop accepting requests and wait for active HTTP requests to finish.
+    const serverClosed = new Promise<void>((resolve) => {
+      server.close((error) => {
+        if (error) {
+          console.error("HTTP server shutdown error:", error);
+          process.exitCode = 1;
+        }
+        resolve();
+      });
+    });
+
+    // Wait for background database operations already in progress.
+    const backgroundTasks = [
+      sessionCleanupTask,
+      spreadHistorySampleTask,
+      paperMatcherTask,
+    ].filter((task): task is Promise<void> => task !== null);
+
+    await Promise.all([
+      serverClosed,
+      Promise.allSettled(backgroundTasks),
+    ]);
+
+    // Close PostgreSQL only after HTTP requests and workers have finished.
+    await postgresPool.end();
+
+    console.log("PostgreSQL connection pool closed.");
+  } catch (error) {
+    console.error("Graceful shutdown failed:", error);
+    process.exitCode = 1;
+  } finally {
+    clearTimeout(forceExitTimer);
+  }
+}
+
+process.once("SIGTERM", () => {
+  void shutdown("SIGTERM");
+});
+
+process.once("SIGINT", () => {
+  void shutdown("SIGINT");
 });

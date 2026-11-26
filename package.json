@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "server": "npm --prefix server run dev",
     "typecheck:server": "npm --prefix server run typecheck",
-    "test:api": "node scripts/api-smoke-test.mjs"
+    "test:api": "node scripts/api-smoke-test.mjs",
+    "test:paper": "npm --prefix server run test:paper"
   },
   "dependencies": {
     "lightweight-charts": "^5.2.1",
@@ -18,7 +19,6 @@
     "react-dom": "^19.3.0",
     "vite": "^8.3.4"
   },
-  "devDependencies": {},
   "engines": {
     "node": ">=22.5.0"
   }

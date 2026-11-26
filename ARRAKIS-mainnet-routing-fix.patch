@@ -1,0 +1,423 @@
+diff --git a/server/src/hyperliquid.ts b/server/src/hyperliquid.ts
+index af7fd12..63dacfb 100644
+--- a/server/src/hyperliquid.ts
++++ b/server/src/hyperliquid.ts
+@@ -1,7 +1,7 @@
+
+ import type { PerpetualMarket } from "./types.js";
+
+-const API_URL = "https://api.hyperliquid-testnet.xyz/info";
++const API_URL = "https://api.hyperliquid.xyz/info";
+
+ type AssetMeta = {
+   universe: Array<{
+diff --git a/server/src/index.ts b/server/src/index.ts
+index 570df14..0144b0f 100644
+--- a/server/src/index.ts
++++ b/server/src/index.ts
+@@ -176,6 +176,7 @@ function formatApproximateDuration(milliseconds: number): string {
+ }
+
+ const BACKEND_CLOCK_OFFSET_WARNING_MS = 10_000;
++const MAX_CROSS_VENUE_RECEIPT_SKEW_MS = 2_000;
+
+ type OrderBookLevel = {
+   price: number;
+@@ -190,7 +191,7 @@ type OrderBookMetrics = {
+   askDepthUsdTop5: number | null;
+   status: "available" | "unavailable";
+   observedAt: string | null;
+-  timestampSource: "venue" | "local_receipt" | "unknown";
++  timestampSource: "venue" | "stream_receipt" | "local_receipt" | "unknown";
+   receivedAt: string | null;
+   httpResponseDate: string | null;
+   backendClockOffsetMs: number | null;
+@@ -321,7 +322,7 @@ function getStoredRiskBookSnapshots(
+     symbol: String(row.symbol),
+     venue: String(row.venue) as string,
+     capturedAtMs: Number(row.captured_at_ms),
+-    timestampSource: row.timestamp_source === "venue" || row.timestamp_source === "local_receipt"
++    timestampSource: row.timestamp_source === "venue" || row.timestamp_source === "stream_receipt" || row.timestamp_source === "local_receipt"
+       ? row.timestamp_source
+       : "unknown",
+     observedAt: typeof row.observed_at === "string" ? row.observed_at : null,
+@@ -433,7 +434,7 @@ async function getHyperliquidOrderBook(
+   coin: string,
+ ): Promise<OrderBookMetrics> {
+   const response = await fetch(
+-    "https://api.hyperliquid-testnet.xyz/info",
++    "https://api.hyperliquid.xyz/info",
+     {
+       method: "POST",
+       headers: { "Content-Type": "application/json" },
+@@ -449,9 +450,9 @@ async function getHyperliquidOrderBook(
+     throw new Error(`Hyperliquid order book returned ${response.status}`);
+   }
+
+-  const receivedAtMs = Date.now();
+   const httpResponseDateMs = parseHttpDateMs(response.headers.get("date"));
+   const payload: unknown = await response.json();
++  const receivedAtMs = Date.now();
+
+   if (typeof payload !== "object" || payload === null) {
+     throw new Error("Invalid Hyperliquid order-book response");
+@@ -497,32 +498,80 @@ async function getHyperliquidOrderBook(
+ async function getDydxOrderBook(
+   ticker: string,
+ ): Promise<OrderBookMetrics> {
+-  const response = await fetch(
+-    `https://indexer.dydx.trade/v4/orderbooks/perpetualMarket/${encodeURIComponent(ticker)}`,
+-    { signal: AbortSignal.timeout(8000) },
+-  );
+-
+-  if (!response.ok) {
+-    throw new Error(`dYdX order book returned ${response.status}`);
+-  }
+-
+-  const receivedAtMs = Date.now();
+-  const httpResponseDateMs = parseHttpDateMs(response.headers.get("date"));
+-  const payload: unknown = await response.json();
++  // The REST book has no exchange-stamped snapshot time. Subscribe to the
++  // official v4 order-book feed and consume its initial full snapshot instead.
++  // Receipt time is a live-feed proxy, not an exchange timestamp.
++  return new Promise((resolve, reject) => {
++    const socket = new WebSocket("wss://indexer.dydx.trade/v4/ws");
++    let settled = false;
++    const timeout = setTimeout(() => {
++      finish(new Error(`Timed out waiting for dYdX ${ticker} order-book snapshot`));
++    }, 8000);
++
++    const finish = (error: Error | null, book?: OrderBookMetrics) => {
++      if (settled) return;
++      settled = true;
++      clearTimeout(timeout);
++      try {
++        socket.close();
++      } catch {
++        // The socket may already be closed; the request is settled either way.
++      }
++      if (error) reject(error);
++      else if (book) resolve(book);
++      else reject(new Error(`dYdX did not provide an order-book snapshot for ${ticker}`));
++    };
+
+-  if (typeof payload !== "object" || payload === null) {
+-    throw new Error("Invalid dYdX order-book response");
+-  }
++    socket.addEventListener("open", () => {
++      try {
++        socket.send(JSON.stringify({
++          type: "subscribe",
++          channel: "v4_orderbook",
++          id: ticker,
++          batched: false,
++        }));
++      } catch (error) {
++        finish(error instanceof Error ? error : new Error("Could not subscribe to dYdX order book"));
++      }
++    });
+
+-  const data = payload as Record<string, unknown>;
++    socket.addEventListener("message", (event) => {
++      try {
++        const payload: unknown = JSON.parse(String(event.data));
++        if (typeof payload !== "object" || payload === null) return;
++        const message = payload as Record<string, unknown>;
++        // Only the initial subscribed message is a complete book snapshot.
++        // Later channel_data events are updates and must not be parsed as snapshots.
++        if (message.type !== "subscribed" || message.id !== ticker) return;
++        const contents = message.contents;
++        if (typeof contents !== "object" || contents === null) return;
++        const data = contents as Record<string, unknown>;
++        if (!Array.isArray(data.bids) || !Array.isArray(data.asks)) return;
++
++        const receivedAtMs = Date.now();
++        const bids = parseOrderBookLevels(data.bids, "price", "size");
++        const asks = parseOrderBookLevels(data.asks, "price", "size");
++        if (bids.length === 0 || asks.length === 0) return;
++
++        finish(null, summarizeOrderBook(
++          bids,
++          asks,
++          new Date(receivedAtMs).toISOString(),
++          "stream_receipt",
++          { receivedAtMs, httpResponseDateMs: null, snapshotAgeMs: null },
++        ));
++      } catch {
++        // Ignore malformed/control messages; the timeout handles failed feeds.
++      }
++    });
+
+-  return summarizeOrderBook(
+-    parseOrderBookLevels(data.bids, "price", "size"),
+-    parseOrderBookLevels(data.asks, "price", "size"),
+-    new Date(receivedAtMs).toISOString(),
+-    "local_receipt",
+-    { receivedAtMs, httpResponseDateMs, snapshotAgeMs: null },
+-  );
++    socket.addEventListener("error", () => {
++      finish(new Error(`dYdX order-book WebSocket failed for ${ticker}`));
++    });
++    socket.addEventListener("close", () => {
++      if (!settled) finish(new Error(`dYdX order-book WebSocket closed before snapshot for ${ticker}`));
++    });
++  });
+ }
+
+ function estimateOrderBookFill(
+@@ -667,10 +716,10 @@ const VENUE_ADAPTERS: Record<string, VenueAdapter> = {
+   hyperliquid: {
+     id: "hyperliquid",
+     name: "Hyperliquid",
+-    chainId: "hyperliquid-testnet",
++    chainId: "hyperliquid-mainnet",
+     chainName: "Hyperliquid",
+     chainFamily: "app-specific L1",
+-    network: "testnet",
++    network: "mainnet",
+     product: "perpetuals",
+     supportStatus: "active",
+     executionEnabled: false,
+@@ -678,7 +727,7 @@ const VENUE_ADAPTERS: Record<string, VenueAdapter> = {
+       const markets = await getHyperliquidMarkets();
+       return markets.map((market) => ({
+         venue: "hyperliquid",
+-        network: "testnet",
++        network: "mainnet",
+         symbol: market.symbol,
+         baseAsset: market.baseAsset,
+         quoteAsset: market.quoteAsset ?? "USD",
+@@ -1000,6 +1049,21 @@ app.post("/api/risk-assessment", async (req, res) => {
+     adapter.fetchOrderBook(baseAsset, adapter.marketSymbolForBase(baseAsset, [])),
+   ));
+   const warnings: string[] = [];
++  const receivedAtValues = bookResults.flatMap((result) => {
++    if (result.status !== "fulfilled" || !result.value.receivedAt) return [];
++    const receivedAtMs = Date.parse(result.value.receivedAt);
++    return Number.isFinite(receivedAtMs) ? [receivedAtMs] : [];
++  });
++  const crossVenueSnapshotReceiptSkewMs = receivedAtValues.length === adapterEntries.length
++    ? Math.max(...receivedAtValues) - Math.min(...receivedAtValues)
++    : null;
++  const crossVenueSnapshotsAligned = crossVenueSnapshotReceiptSkewMs !== null &&
++    crossVenueSnapshotReceiptSkewMs <= MAX_CROSS_VENUE_RECEIPT_SKEW_MS;
++  if (!crossVenueSnapshotsAligned) {
++    warnings.push(
++      `Cross-venue order-book snapshots could not be confirmed within ${MAX_CROSS_VENUE_RECEIPT_SKEW_MS} ms of each other. ARRAKIS will not recommend a route from this comparison.`,
++    );
++  }
+   // Persist the exact top-five book snapshots used by this risk review, plus
+   // unavailable observations. Historical rule replay begins with records
+   // collected after this version is installed; older mark-spread rows do not
+@@ -1168,13 +1232,16 @@ app.post("/api/risk-assessment", async (req, res) => {
+     // user's machine clock can be wrong. For Hyperliquid, compare the venue's
+     // documented L2-book timestamp with the HTTP Date header from that same
+     // response. This is still a coarse source-relative estimate, not a guarantee.
+-    // dYdX's REST order-book payload has no snapshot timestamp, so its true age
+-    // remains unknown even when an HTTP Date header is available.
++    // Hyperliquid carries an exchange timestamp in its L2-book response.
++    // dYdX's initial WebSocket snapshot has no exchange timestamp, so record
++    // its receipt as live-feed evidence without pretending it is source age.
+     const timestampAgeMs = book.timestampSource === "venue"
+       ? book.snapshotAgeMs
+       : null;
+-    let freshnessStatus: "within_threshold" | "older_than_threshold_or_clock_skew" | "future_timestamp_or_clock_skew" | "unknown" = "unknown";
+-    if (book.timestampSource !== "venue" || timestampAgeMs === null) {
++    let freshnessStatus: "within_threshold" | "older_than_threshold_or_clock_skew" | "future_timestamp_or_clock_skew" | "stream_snapshot_received" | "unknown" = "unknown";
++    if (book.timestampSource === "stream_receipt") {
++      freshnessStatus = "stream_snapshot_received";
++    } else if (book.timestampSource !== "venue" || timestampAgeMs === null) {
+       flags.push({
+         code: "snapshot_age_unverified",
+         severity: "medium",
+@@ -1273,26 +1340,33 @@ app.post("/api/risk-assessment", async (req, res) => {
+     const maximum = ascending[ascending.length - 1].totalCashflow;
+     const absoluteDifference = maximum - minimum;
+     const allVenueFlags = assessments.flatMap((assessment) => assessment.flags);
+-    const hasDataQualityConcerns = assessments.some((assessment) => assessment.status !== "assessed") || allVenueFlags.some((flag) =>
+-      ["snapshot_age_unverified", "timestamp_clock_mismatch", "market_data_unavailable", "unusable_orderbook", "estimate_unavailable"].includes(flag.code),
+-    );
++    const hasDataQualityConcerns = !crossVenueSnapshotsAligned ||
++      assessments.some((assessment) => assessment.status !== "assessed") || allVenueFlags.some((flag) =>
++        ["snapshot_age_unverified", "timestamp_clock_mismatch", "market_data_unavailable", "unusable_orderbook", "estimate_unavailable"].includes(flag.code),
++      );
+     const hasRiskThresholdFlags = allVenueFlags.some((flag) =>
+       ["requested_size_above_limit", "insufficient_visible_depth", "estimated_slippage_above_threshold", "bid_ask_spread_above_threshold"].includes(flag.code),
+     );
+     const allRegisteredVenuesFullyCovered = fullyFilledEstimates.length === assessments.length;
+-    const decisionReady = !hasDataQualityConcerns && !hasRiskThresholdFlags && allRegisteredVenuesFullyCovered;
++    const allCandidatesMainnet = assessments.every((assessment) => assessment.network === "mainnet");
++    const decisionReady = !hasDataQualityConcerns && !hasRiskThresholdFlags && allRegisteredVenuesFullyCovered && allCandidatesMainnet;
+     const hyperCashflow = fullyFilledEstimates.find((entry) => entry.venue === "hyperliquid")?.totalCashflow ?? null;
+     const dydxCashflow = fullyFilledEstimates.find((entry) => entry.venue === "dydx")?.totalCashflow ?? null;
+     const modelledVenue = absoluteDifference < 0.005 ? "similar_estimated_cost" : best.venue;
+     comparison = {
+       comparable: true,
+       decisionReady,
+-      dataQualityStatus: hasDataQualityConcerns ? "review_required" : "within_configured_data_checks",
++      dataQualityStatus: hasDataQualityConcerns || !allCandidatesMainnet
++        ? "review_required"
++        : "within_configured_data_checks",
+       side,
+       size,
+       assumedFeeBps,
+       candidateCount: assessments.length,
+       eligibleVenueCount: fullyFilledEstimates.length,
++      crossVenueSnapshotReceiptSkewMs,
++      maxCrossVenueSnapshotReceiptSkewMs: MAX_CROSS_VENUE_RECEIPT_SKEW_MS,
++      snapshotAlignmentStatus: crossVenueSnapshotsAligned ? "aligned" : "review_required",
+       rankedCandidates: decisionReady
+         ? (side === "buy" ? ascending : [...ascending].reverse()).map((entry) => ({ venue: entry.venue, totalCashflow: entry.totalCashflow }))
+         : [],
+@@ -1304,12 +1378,20 @@ app.post("/api/risk-assessment", async (req, res) => {
+       estimatedLowerCostVenue: side === "buy" && decisionReady && modelledVenue !== "similar_estimated_cost" ? best.venue : null,
+       estimatedHigherProceedsVenue: side === "sell" && decisionReady && modelledVenue !== "similar_estimated_cost" ? best.venue : null,
+       estimatedOutcome: decisionReady ? (modelledVenue === "similar_estimated_cost" ? "similar_estimated_outcome" : best.venue) : "review_required",
+-      reason: !allRegisteredVenuesFullyCovered ? "At least one registered venue lacks a full-fill estimate." : null,
++      reason: !allCandidatesMainnet
++        ? "Mainnet route comparison requires every candidate to use mainnet market data."
++        : !crossVenueSnapshotsAligned
++          ? `Order-book snapshots must be received within ${MAX_CROSS_VENUE_RECEIPT_SKEW_MS} ms of each other.`
++          : !allRegisteredVenuesFullyCovered
++            ? "At least one registered venue lacks a full-fill estimate."
++            : null,
+       note: decisionReady
+         ? (side === "buy"
+             ? "Lower estimated total cashflow means lower modeled buy outlay. Indicative only; this is not an executable route."
+             : "Higher estimated total cashflow means higher modeled net sell proceeds. Indicative only; this is not an executable route.")
+-        : "The arithmetic comparison is available, but risk or data-quality flags prevent treating the modeled best venue as a route recommendation.",
++        : !crossVenueSnapshotsAligned
++          ? `The snapshots were not received within ${MAX_CROSS_VENUE_RECEIPT_SKEW_MS} ms of each other, so no route is recommended.`
++          : "The arithmetic comparison is available, but risk or data-quality flags prevent treating the modeled best venue as a route recommendation.",
+     };
+   }
+
+@@ -1326,10 +1408,16 @@ app.post("/api/risk-assessment", async (req, res) => {
+     mode: "advisory-risk-review",
+     overallStatus: assessments.every((assessment) => assessment.status === "unavailable")
+       ? "market_data_unavailable"
+-      : venueAssessmentsWithConcerns > 0
++      : venueAssessmentsWithConcerns > 0 || !crossVenueSnapshotsAligned
+         ? "review_required"
+         : "no_configured_threshold_breaches",
+     venues: assessments,
++    marketDataAlignment: {
++      status: crossVenueSnapshotsAligned ? "aligned" : "review_required",
++      crossVenueSnapshotReceiptSkewMs,
++      maxAllowedReceiptSkewMs: MAX_CROSS_VENUE_RECEIPT_SKEW_MS,
++      note: "Receipt-time alignment is a proxy for contemporaneous reads. It does not prove venue-to-venue latency equality or guarantee an executable fill.",
++    },
+     comparison,
+     clockDiagnostics: {
+       status: clockSkewSources.length > 0
+@@ -1343,7 +1431,7 @@ app.post("/api/risk-assessment", async (req, res) => {
+     },
+     warnings,
+     executionEnabled: false,
+-    note: "Deterministic advisory assessment using request-time top-five order-book responses and user-assumed fees. maxOrderSize is an illustrative configurable cap, not an account-specific risk limit. Hyperliquid snapshot age is estimated against the same-response upstream HTTP Date when available; dYdX's REST book has no verified snapshot timestamp and remains freshness-unknown. Local clock skew is diagnosed separately and never used as the sole clock for source-relative snapshot age. Cost arithmetic may be comparable while data quality or risk flags still make the result unsuitable as a route recommendation. No route is guaranteed executable, and no orders are submitted.",
++    note: "Deterministic advisory assessment using mainnet top-five order-book data and user-assumed fees. maxOrderSize is an illustrative cap, not an account-specific position limit. Hyperliquid snapshot age is estimated against the same-response upstream HTTP Date; dYdX freshness records receipt of its initial live WebSocket snapshot without claiming an exchange timestamp. The comparator blocks recommendations when the two snapshots are not received within 2 seconds of each other or other risk/data-quality flags remain. Cross-venue receipt alignment is not a guarantee of equal latency or executable price. No orders are submitted.",
+     updatedAt: new Date().toISOString(),
+   });
+ });
+@@ -1815,7 +1903,7 @@ app.get("/api/routes", async (req, res) => {
+ // The model can only call the tools listed here. There are deliberately no
+ // wallet, signing, order-placement, transfer, or arbitrary-network tools.
+ const ASSISTANT_SYSTEM_INSTRUCTIONS = `You are ARRAKIS Analyst, a cautious perpetual-market research assistant inside a local hackathon MVP.
+-Use registered ARRAKIS tools for current market or risk facts; do not invent prices, fills, fees, snapshots, or historical outcomes. TOOL ROUTING IS IMPORTANT: for a current or hypothetical trade assessment (for example, “assess the risk of a 10 SOL buy”), call assess_trade_risk. For current venue prices/metrics or cross-venue comparisons, call get_live_route_comparison. Call replay_historical_risk only when the user explicitly asks for historical replay/backtesting, stored-snapshot statistics, or how risk rules behaved over time. Never substitute historical replay for a current trade assessment. Explain that assumed fees are user inputs, historical replay is counterfactual, and recorded books are not actual fills. Hyperliquid currently uses testnet market data. dYdX order-book snapshot freshness is unknown when only local receipt time is available. Do not call a venue safe or recommend an executable route while decisionReady is false or risk/data-quality flags remain. If a deterministic risk tool returns comparison.decisionReady=false, you MUST NOT name a lower-cost, best, preferred, or recommended venue even when arithmetic differs. You may describe per-venue estimates as informational context, but state that no venue is preferred and the backend decision gate is authoritative. Compare instruments only when contract identity and units are comparable; if unknown, say so. This assistant is read-only: there are no tools for orders, wallets, signing, transfers, or execution. Never imply an order was placed. Keep answers clear, concise, and evidence-grounded; distinguish observed data from assumptions and conclusions.`;
++Use registered ARRAKIS tools for current market or risk facts; do not invent prices, fills, fees, snapshots, or historical outcomes. TOOL ROUTING IS IMPORTANT: for a current or hypothetical trade assessment (for example, “assess the risk of a 10 SOL buy”), call assess_trade_risk. For current venue prices/metrics or cross-venue comparisons, call get_live_route_comparison. Call replay_historical_risk only when the user explicitly asks for historical replay/backtesting, stored-snapshot statistics, or how risk rules behaved over time. Never substitute historical replay for a current trade assessment. Explain that assumed fees are user inputs, historical replay is counterfactual, and recorded books are not actual fills. Both reference-data adapters use mainnet market data. Hyperliquid L2 books include a venue timestamp; dYdX order-book reads use the initial live WebSocket snapshot and label its receipt time rather than claiming an exchange timestamp. Risk comparison is blocked if market snapshots are not received within 2 seconds of each other. Do not call a venue safe or recommend an executable route while decisionReady is false or risk/data-quality flags remain. If a deterministic risk tool returns comparison.decisionReady=false, you MUST NOT name a lower-cost, best, preferred, or recommended venue even when arithmetic differs. You may describe per-venue estimates as informational context, but state that no venue is preferred and the backend decision gate is authoritative. Compare instruments only when contract identity and units are comparable; if unknown, say so. This assistant is read-only: there are no tools for orders, wallets, signing, transfers, or execution. Never imply an order was placed. Keep answers clear, concise, and evidence-grounded; distinguish observed data from assumptions and conclusions.`;
+
+ const ASSISTANT_FUNCTION_TOOLS = [
+   {
+diff --git a/src/hyperliquid.ts b/src/hyperliquid.ts
+index bd9e0b5..23c3f6e 100644
+--- a/src/hyperliquid.ts
++++ b/src/hyperliquid.ts
+@@ -1,7 +1,7 @@
+
+ import type { PerpetualMarket } from "./types.js";
+
+-const HYPERLIQUID_TESTNET = "https://api.hyperliquid-testnet.xyz/info";
++const HYPERLIQUID_MAINNET = "https://api.hyperliquid.xyz/info";
+
+ type AssetMeta = {
+   universe: Array<{
+@@ -30,7 +30,7 @@ export async function getHyperliquidMarkets(): Promise<PerpetualMarket[]> {
+   const timeout = setTimeout(() => controller.abort(), 10_000);
+
+   try {
+-    const response = await fetch(HYPERLIQUID_TESTNET, {
++    const response = await fetch(HYPERLIQUID_MAINNET, {
+       method: "POST",
+       headers: { "Content-Type": "application/json" },
+       body: JSON.stringify({ type: "metaAndAssetCtxs" }),
+diff --git a/src/index.ts b/src/index.ts
+index b464bce..f274c45 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -25,7 +25,7 @@ const venues: VenueStatus[] = [
+   {
+     id: "hyperliquid",
+     name: "Hyperliquid",
+-    network: "testnet",
++    network: "mainnet",
+     connected: true,
+     executionEnabled: false,
+   },
+@@ -101,7 +101,7 @@ async function getAllMarkets(venue: VenueId | "all" = "all") {
+
+         return markets.map((market) => ({
+           venue: "hyperliquid",
+-          network: "testnet",
++          network: "mainnet",
+           symbol: market.symbol,
+           baseAsset: market.baseAsset,
+           quoteAsset: market.quoteAsset ?? "USD",
+diff --git a/src/main.jsx b/src/main.jsx
+index 6f89559..30d1cae 100644
+--- a/src/main.jsx
++++ b/src/main.jsx
+@@ -95,7 +95,7 @@ function useReferenceData(selectedVenue) {
+             ? 'All venues'
+             : selectedVenue === 'dydx'
+               ? 'dYdX mainnet'
+-              : 'Hyperliquid testnet'
++              : 'Hyperliquid mainnet'
+
+         if (!sol) {
+           setMarketPrice(null)
+@@ -938,7 +938,7 @@ const spreadPolyline = spreadHistory
+                 onChange={setFillVenue}
+                 ariaLabel="Venue for fill estimate"
+                 options={[
+-                  { value: 'hyperliquid', label: 'Hyperliquid · Testnet' },
++                  { value: 'hyperliquid', label: 'Hyperliquid · Mainnet' },
+                   { value: 'dydx', label: 'dYdX · Mainnet' },
+                 ]}
+               />
+@@ -1111,7 +1111,7 @@ const spreadPolyline = spreadHistory
+           <p className="muted tiny" style={{ margin: '12px 0 0', lineHeight: 1.6 }}>
+             Indicative simulation using the current top-five order-book levels. The fee rate is an editable assumption,
+             not a verified venue/account rate. Latency, changing liquidity and depth beyond those levels are excluded.
+-            Hyperliquid is testnet; no order is submitted.
++            Hyperliquid uses mainnet market data; sandbox orders are not submitted to any venue.
+           </p>
+         </section>
+       )}
+@@ -1754,7 +1754,7 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate })
+   const [swapAmount, setSwapAmount] = useState('100')
+   const [swapNotice, setSwapNotice] = useState(null)
+   const configs = {
+-    overview: { eyebrow: 'YOUR WORKSPACE', title: 'Overview', description: 'A single testnet workspace for checking markets, trading assets and tracking your account.' },
++    overview: { eyebrow: 'YOUR WORKSPACE', title: 'Overview', description: 'A simulated workspace for checking reference markets, testing ideas and tracking a paper account.' },
+     swap: { eyebrow: 'ASSET CONVERSION', title: 'Swap', description: 'Convert between test assets using live market references and sandbox settlement.' },
+     portfolio: { eyebrow: 'YOUR EXPOSURE', title: 'Portfolio', description: 'Your balances, pending orders and completed activity in one account.' },
+     intelligence: { eyebrow: 'MARKET CONTEXT', title: 'Intelligence', description: 'Reference metrics from connected ARRAKIS market adapters.' },
+@@ -1799,7 +1799,7 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate })
+   }
+
+   if (page === 'intelligence') {
+-    return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>Intelligence<span className="accent-period">.</span></h1><p className="muted">AI-assisted DeFi analysis, execution-risk review and current market context.</p></div><span className="tag">AI ANALYST + MARKET DATA</span></section><AssistantConsole account={account} prices={prices} priceStatus={data.marketStatus} data={data} /><section className="sandbox-portfolio-summary">{assets.slice(1).map((asset) => <article className="panel" key={asset}><span className="sandbox-label">{asset}/USDC</span><strong>{prices[asset]?.price ? usd(prices[asset].price) : '—'}</strong><span className={Number(prices[asset]?.change24h) >= 0 ? 'positive' : 'negative'}>{prices[asset] ? `${Number(prices[asset].change24h) >= 0 ? '+' : ''}${money(prices[asset].change24h, 2)}% (24h)` : 'Loading'}</span></article>)}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">PERPETUAL REFERENCE ADAPTER</div><h2>Hyperliquid testnet metrics</h2></div></div><div className="sandbox-intel-grid"><div><span>Market</span><strong>{data.marketPrice == null ? 'Unavailable' : `SOL · ${usd(data.marketPrice)}`}</strong></div><div><span>Funding</span><strong>{data.fundingRate == null ? 'Unavailable' : `${money(data.fundingRate * 100, 4)}%`}</strong></div><div><span>Open interest</span><strong>{data.openInterest == null ? 'Unavailable' : money(data.openInterest, 2)}</strong></div><div><span>Adapter status</span><strong>{data.marketStatus}</strong></div></div><p className="sandbox-footnote">These adapter metrics are informational. Sandbox orders on the Trade page are not submitted to Hyperliquid or dYdX.</p></section></div>
++    return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>Intelligence<span className="accent-period">.</span></h1><p className="muted">AI-assisted DeFi analysis, execution-risk review and current market context.</p></div><span className="tag">AI ANALYST + MARKET DATA</span></section><AssistantConsole account={account} prices={prices} priceStatus={data.marketStatus} data={data} /><section className="sandbox-portfolio-summary">{assets.slice(1).map((asset) => <article className="panel" key={asset}><span className="sandbox-label">{asset}/USDC</span><strong>{prices[asset]?.price ? usd(prices[asset].price) : '—'}</strong><span className={Number(prices[asset]?.change24h) >= 0 ? 'positive' : 'negative'}>{prices[asset] ? `${Number(prices[asset].change24h) >= 0 ? '+' : ''}${money(prices[asset].change24h, 2)}% (24h)` : 'Loading'}</span></article>)}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">PERPETUAL REFERENCE ADAPTER</div><h2>Hyperliquid mainnet metrics</h2></div></div><div className="sandbox-intel-grid"><div><span>Market</span><strong>{data.marketPrice == null ? 'Unavailable' : `SOL · ${usd(data.marketPrice)}`}</strong></div><div><span>Funding</span><strong>{data.fundingRate == null ? 'Unavailable' : `${money(data.fundingRate * 100, 4)}%`}</strong></div><div><span>Open interest</span><strong>{data.openInterest == null ? 'Unavailable' : money(data.openInterest, 2)}</strong></div><div><span>Adapter status</span><strong>{data.marketStatus}</strong></div></div><p className="sandbox-footnote">These adapter metrics are informational. Sandbox orders on the Trade page are not submitted to Hyperliquid or dYdX.</p></section></div>
+   }
+
+   return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>{config.title}<span className="accent-period">.</span></h1><p className="muted">{config.description}</p></div><button type="button" className="button button-primary" onClick={() => onNavigate('trade')}>Open trading terminal ↗</button></section></div>
