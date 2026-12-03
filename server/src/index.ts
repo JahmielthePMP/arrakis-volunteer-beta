@@ -10,6 +10,18 @@ import express from "express";
 import cors from "cors";
 import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
+import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
+import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
+
+// Diagnostic only: the most recent sampler outcome when no spread was stored.
+// Never written to spread_history and never reported as a spread value.
+let lastSpreadClassification: SpreadClassification | null = null;
+import {
+  assertReferenceProviderConfig,
+  getReferenceProvider,
+  ReferenceConfigError,
+  type ReferenceAsset,
+} from "./reference-data.js";
 import { postgresPool, withPostgresTransaction } from "./postgres.js";
 
 const app = express();
@@ -221,6 +233,31 @@ async function saveTesterAccount(
        updated_at = EXCLUDED.updated_at`,
     [userId, JSON.stringify(account), updatedAt],
   );
+}
+
+// Idempotency records are stored inside the tester's account JSON, so they are
+// written in the same transaction as the order and balance debit they protect.
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
+const IDEMPOTENCY_RECORD_LIMIT = 500;
+const IDEMPOTENCY_RECORD_TTL_MS = 7 * 24 * 60 * 60_000;
+
+function idempotencyFingerprint(body: unknown): string {
+  return createHash("sha256").update(JSON.stringify(body)).digest("hex");
+}
+
+function findIdempotencyRecord(account: any, key: string) {
+  const now = Date.now();
+  return (account.orderIdempotency || []).find((record: any) =>
+    record.key === key && now - Date.parse(record.createdAt) < IDEMPOTENCY_RECORD_TTL_MS,
+  );
+}
+
+function rememberIdempotencyRecord(account: any, key: string, orderId: string, fingerprint: string, createdAt: string) {
+  const now = Date.now();
+  const kept = (account.orderIdempotency || []).filter((record: any) =>
+    now - Date.parse(record.createdAt) < IDEMPOTENCY_RECORD_TTL_MS,
+  );
+  account.orderIdempotency = [{ key, orderId, fingerprint, createdAt }, ...kept].slice(0, IDEMPOTENCY_RECORD_LIMIT);
 }
 
 async function findTesterByUsername(username: string) {
@@ -598,8 +635,11 @@ app.get("/api/admin/testers", async (req, res) => {
     return res.status(500).json({ error: "Could not load tester overview." });
   }
 });
+// Read-only: GET never settles or writes. Fills and protective closes are
+// applied by the background matcher (under the same per-tester lock) or by
+// explicit POST actions, so a GET cannot mutate financial state.
 app.get("/api/tester/account", requireTester, async (_req, res) => {
-  const account = await settlePendingLimitOrders(String(res.locals.testerId));
+  const account = await getTesterAccount(String(res.locals.testerId));
   return res.json({ account, mode: "paper", persistence: "server", executionEnabled: false });
 });
 app.post("/api/tester/faucet", requireTester, async (_req, res) => {
@@ -662,6 +702,7 @@ type NormalizedMarket = {
   baseAsset: string;
   quoteAsset: string;
   markPrice: number | null;
+  oraclePrice: number | null;
   fundingRate: number | null;
   openInterest: number | null;
   volume24h: number | null;
@@ -1170,24 +1211,7 @@ async function getDydxMarkets(): Promise<NormalizedMarket[]> {
     throw new Error("Unexpected dYdX market response");
   }
 
-  return Object.entries(payload.markets).map(([ticker, value]) => {
-    const market = value as Record<string, unknown>;
-    const symbol = String(market.ticker ?? ticker);
-    const [baseFromSymbol, quoteFromSymbol] = symbol.split("-");
-
-    return {
-      venue: "dydx",
-      network: "mainnet",
-      symbol,
-      baseAsset: String(market.baseAsset ?? baseFromSymbol ?? symbol),
-      quoteAsset: String(market.quoteAsset ?? quoteFromSymbol ?? "USD"),
-      markPrice: numeric(market.oraclePrice),
-      fundingRate: numeric(market.nextFundingRate),
-      openInterest: numeric(market.openInterest),
-      priceChange24h: numeric(market.priceChange24H),
-            volume24h: numeric(market.volume24H),
-    };
-  });
+  return mapDydxPerpetualMarkets(payload.markets);
 }
 
 type VenueAdapter = {
@@ -1215,7 +1239,12 @@ function fetchMarketsDeduplicated(adapterId: string, fetchMarkets: () => Promise
   const existing = marketFetchInFlight.get(adapterId);
   if (existing) return existing;
 
-  const request = fetchMarkets().finally(() => {
+  // receivedAt is taken when the upstream response is actually read, not when
+  // the normalized list is built. It is the freshness reference for spreads.
+  const request = fetchMarkets().then((markets) => {
+    marketReceiptAt.set(adapterId, Date.now());
+    return markets;
+  }).finally(() => {
     if (marketFetchInFlight.get(adapterId) === request) {
       marketFetchInFlight.delete(adapterId);
     }
@@ -1224,6 +1253,17 @@ function fetchMarketsDeduplicated(adapterId: string, fetchMarkets: () => Promise
   marketFetchInFlight.set(adapterId, request);
   return request;
 }
+
+// Last successful upstream receipt per adapter. A failed refresh does not update
+// this, so cached prices from a failed refresh age instead of appearing fresh.
+const marketReceiptAt = new Map<string, number>();
+
+export function marketAgeMs(adapterId: string, now = Date.now()): number | null {
+  const receivedAt = marketReceiptAt.get(adapterId);
+  if (receivedAt === undefined) return null;
+  return Math.max(0, now - receivedAt);
+}
+
 const VENUE_ADAPTERS: Record<string, VenueAdapter> = {
   hyperliquid: {
     id: "hyperliquid",
@@ -1244,6 +1284,7 @@ const VENUE_ADAPTERS: Record<string, VenueAdapter> = {
         baseAsset: market.baseAsset,
         quoteAsset: market.quoteAsset ?? "USD",
         markPrice: numeric(market.markPrice),
+        oraclePrice: numeric(market.oraclePrice),
         fundingRate: numeric(market.fundingRate),
         openInterest: numeric(market.openInterest),
         priceChange24h: null,
@@ -1371,31 +1412,47 @@ function registeredVenueSummary() {
 }
 
 
+// The instrument the background spread sampler records. Kept as a named constant
+// so the instrument is explicit; it is not derived from request input.
+const SPREAD_SAMPLE_BASE_ASSET = "SOL";
+
 async function sampleSpreadHistoryInBackground() {
   if (performance.now() - lastRouteRequestAt < 30_000 || backgroundSpreadSampleRunning) return;
   backgroundSpreadSampleRunning = true;
 
   try {
     const result = await getAllMarkets("all");
+    const failedVenues = new Set(result.sources.filter((source) => source.status !== "connected").map((source) => source.venue));
     const hyper = result.markets.find((market) =>
-      market.venue === "hyperliquid" && market.baseAsset.toUpperCase() === "SOL"
+      market.venue === "hyperliquid" && market.baseAsset.toUpperCase() === SPREAD_SAMPLE_BASE_ASSET
     );
     const dydx = result.markets.find((market) =>
-      market.venue === "dydx" && market.baseAsset.toUpperCase() === "SOL"
+      market.venue === "dydx" && market.baseAsset.toUpperCase() === SPREAD_SAMPLE_BASE_ASSET
     );
-    const hyperPrice = hyper?.markPrice == null ? null : Number(hyper.markPrice);
-    const dydxPrice = dydx?.markPrice == null ? null : Number(dydx.markPrice);
-
-    if (
-      hyperPrice !== null && dydxPrice !== null &&
-      Number.isFinite(hyperPrice) && Number.isFinite(dydxPrice) &&
-      hyperPrice > 0 && dydxPrice > 0
-    ) {
-    await recordSpreadObservation(hyperPrice, dydxPrice);
+    const classification = classifySpreadObservation(
+      {
+        venue: "hyperliquid",
+        fetchFailed: failedVenues.has("hyperliquid"),
+        marketFound: hyper !== undefined,
+        markPrice: hyper?.markPrice ?? null,
+        ageMs: marketAgeMs("hyperliquid"),
+      },
+      {
+        venue: "dydx",
+        fetchFailed: failedVenues.has("dydx"),
+        marketFound: dydx !== undefined,
+        markPrice: dydx?.markPrice ?? null,
+        ageMs: marketAgeMs("dydx"),
+      },
+    );
+    lastSpreadClassification = classification;
+    if (classification.status === "valid") {
+      await recordSpreadObservation(classification.hyperliquidMark, classification.dydxMark);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown market-data error";
     console.error("Background spread-history sample failed:", message);
+    lastSpreadClassification = null;
   } finally {
     backgroundSpreadSampleRunning = false;
   }
@@ -1744,6 +1801,22 @@ app.post("/api/simulation/orders", requireTester, async (req, res) => {
   if (input.orderType === "limit" && !input.limitPrice) {
     return res.status(400).json({ error: "A positive limitPrice is required for limit orders.", executionEnabled: false, mode: "paper" });
   }
+  const rawIdempotencyKey = req.get("Idempotency-Key");
+  if (rawIdempotencyKey !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(rawIdempotencyKey)) {
+    return res.status(400).json({ error: "Idempotency-Key must be 8-128 characters: letters, digits, '-' or '_'.", executionEnabled: false, mode: "paper" });
+  }
+  const idempotencyFingerprintValue = idempotencyFingerprint(input);
+  if (rawIdempotencyKey !== undefined) {
+    const priorAccount = await getTesterAccount(String(res.locals.testerId));
+    const prior = findIdempotencyRecord(priorAccount, rawIdempotencyKey);
+    if (prior) {
+      if (prior.fingerprint !== idempotencyFingerprintValue) {
+        return res.status(409).json({ error: "Idempotency-Key was already used for a different order.", executionEnabled: false, mode: "paper" });
+      }
+      const replayed = (priorAccount.orders || []).find((order: any) => order.id === prior.orderId);
+      return res.status(200).json({ ...(replayed ?? { id: prior.orderId }), idempotentReplay: true, account: priorAccount, persistence: "server", executionEnabled: false });
+    }
+  }
   const adapter = VENUE_ADAPTERS[input.venue];
   const baseAsset = input.symbol.toUpperCase().replace(/[-/](USD|USDC|USDT)$/i, "");
   try {
@@ -1794,6 +1867,9 @@ app.post("/api/simulation/orders", requireTester, async (req, res) => {
       symbol: market.symbol, side: input.side, orderType: input.orderType, limitPrice: input.limitPrice ?? null, requestedSize: input.size,
       filledSize: estimate.filledSize, unfilledSize: estimate.unfilledSize,
       averageFillPrice: estimate.averageFillPrice, filledNotional: estimate.filledNotional,
+      // Fill price is the executable book price (bid for sells, ask for buys),
+      // never mark or oracle. Stated explicitly so the UI can label it.
+      fillPriceBasis: "executable_book",
       fee: estimate.estimatedFee, assumedFeeBps: input.assumedFeeBps,
       slippageBps: estimate.slippageBps, levelsUsed: estimate.levelsUsed,
       status, simulatedLatencyMs: totalLatencyMs,
@@ -1823,6 +1899,7 @@ app.post("/api/simulation/orders", requireTester, async (req, res) => {
     const activeOrders = account.orders.filter((order: any) => ["OPEN", "PARTIALLY_FILLED"].includes(order.status));
     const closedOrders = account.orders.filter((order: any) => !["OPEN", "PARTIALLY_FILLED"].includes(order.status));
     account.orders = [...activeOrders, ...closedOrders.slice(0, Math.max(0, 200 - activeOrders.length))];
+    if (rawIdempotencyKey !== undefined) rememberIdempotencyRecord(account, rawIdempotencyKey, id, idempotencyFingerprintValue, createdAt);
    await withPostgresTransaction(async (client) => {
   await client.query(
     `INSERT INTO simulated_orders (
@@ -1873,7 +1950,8 @@ return res.status(201).json({
 app.get("/api/simulation/orders", requireTester, async (req, res) => {
   const rawLimit = Number(req.query.limit ?? 50);
   const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.floor(rawLimit))) : 50;
-  const account = await settlePendingLimitOrders(String(res.locals.testerId));
+  // Read-only: no settlement on GET (see /api/tester/account).
+  const account = await getTesterAccount(String(res.locals.testerId));
   res.json({ mode: "paper", persistence: "server", executionEnabled: false, orders: (account.orders || []).slice(0, limit) });
 });
 app.post("/api/simulation/orders/:orderId/cancel", requireTester, async (req, res) => {
@@ -2286,6 +2364,109 @@ app.get("/api/system/registry", (_req, res) => {
   });
 });
 
+
+app.get("/api/reference/prices", async (_req, res) => {
+  try {
+    const result = await getReferenceProvider().fetchPrices(["ETH", "SOL", "BNB"]);
+
+    return res.json({
+      prices: result.data,
+      metadata: result.metadata,
+    });
+  } catch (error) {
+    if (error instanceof ReferenceConfigError) {
+      console.error("Reference provider configuration error:", error.message);
+      return res.status(500).json({ error: "Reference market data is misconfigured." });
+    }
+    console.error("Reference prices request failed:", error instanceof Error ? error.message : "unknown error");
+    return res.status(502).json({ error: "Reference market data is temporarily unavailable." });
+  }
+});
+
+app.get("/api/reference/klines", async (req, res) => {
+  const querySchema = z.object({
+    asset: z.enum(["ETH", "SOL", "BNB"]).default("SOL"),
+    interval: z.enum([
+      "1m", "3m", "5m", "15m", "30m", "1h", "2h",
+      "4h", "6h", "8h", "12h", "1d", "3d", "1w", "1M",
+    ]).default("1h"),
+    limit: z.coerce.number().int().min(1).max(500).default(100),
+  });
+
+  const parsed = querySchema.safeParse(req.query);
+
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: "Invalid candle query.",
+      details: parsed.error.flatten(),
+    });
+  }
+
+  try {
+    const result = await getReferenceProvider().fetchKlines(
+      parsed.data.asset as ReferenceAsset,
+      parsed.data.interval,
+      parsed.data.limit,
+    );
+
+    return res.json({
+      asset: parsed.data.asset,
+      interval: parsed.data.interval,
+      candles: result.data,
+      count: result.data.length,
+      metadata: result.metadata,
+    });
+  } catch (error) {
+    if (error instanceof ReferenceConfigError) {
+      console.error("Reference provider configuration error:", error.message);
+      return res.status(500).json({ error: "Reference market data is misconfigured." });
+    }
+    console.error("Reference candles request failed:", error instanceof Error ? error.message : "unknown error");
+    return res.status(502).json({ error: "Reference market data is temporarily unavailable." });
+  }
+});
+
+app.get("/api/reference/orderbook", async (req, res) => {
+  const querySchema = z.object({
+    asset: z.enum(["ETH", "SOL", "BNB"]).default("SOL"),
+    limit: z.coerce.number().int()
+      .refine(
+        (value) => [5, 10, 20, 50, 100, 500, 1000].includes(value),
+        "Unsupported order book limit.",
+      )
+      .default(5),
+  });
+
+  const parsed = querySchema.safeParse(req.query);
+
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: "Invalid order book query.",
+      details: parsed.error.flatten(),
+    });
+  }
+
+  try {
+    const result = await getReferenceProvider().fetchOrderBook(
+      parsed.data.asset as ReferenceAsset,
+      parsed.data.limit,
+    );
+
+    return res.json({
+      asset: parsed.data.asset,
+      orderbook: result.data,
+      metadata: result.metadata,
+    });
+  } catch (error) {
+    if (error instanceof ReferenceConfigError) {
+      console.error("Reference provider configuration error:", error.message);
+      return res.status(500).json({ error: "Reference market data is misconfigured." });
+    }
+    console.error("Reference order book request failed:", error instanceof Error ? error.message : "unknown error");
+    return res.status(502).json({ error: "Reference market data is temporarily unavailable." });
+  }
+});
+
 app.get("/api/markets", async (req, res) => {
   const querySchema = z.object({
     venue: z.string().trim().min(1).max(80).default("all"),
@@ -2368,6 +2549,9 @@ app.post("/api/estimate", async (req, res) => {
       chain: { id: adapter.chainId, name: adapter.chainName, family: adapter.chainFamily },
       side: parsed.data.side,
       estimate,
+      // The estimate walks the executable order book (asks for buys, bids for
+      // sells). It is not mark, oracle or spot reference.
+      priceBasis: "executable_book",
       feeModel: "user-assumed",
       executionEnabled: false,
       note: "Paper estimate using a fresh top-five order-book snapshot. The fee is user-assumed; no order is submitted.",
@@ -2416,7 +2600,7 @@ function clockSourceDiagnostic(
  * Deterministic, advisory-only assessment. Thresholds are explicit request
  * inputs/defaults; these flags are not a guarantee of safety or execution.
  */
-app.post("/api/risk-assessment", async (req, res) => {
+app.post("/api/risk-assessment", requireTester, async (req, res) => {
   const requestSchema = z.object({
     symbol: z.string().trim().min(1).max(20).regex(/^[A-Za-z0-9-]+$/).default("SOL"),
     side: z.enum(["buy", "sell"]),
@@ -2860,7 +3044,7 @@ app.post("/api/risk-assessment", async (req, res) => {
  * uses raw top-five snapshots recorded by /api/risk-assessment after this
  * endpoint was installed. It never submits orders or labels a venue executable.
  */
-app.post("/api/risk-backtest", async (req, res) => {
+app.post("/api/risk-backtest", requireTester, async (req, res) => {
   const requestSchema = z.object({
     symbol: z.string().trim().min(1).max(20).regex(/^[A-Za-z0-9-]+$/).default("SOL"),
     side: z.enum(["buy", "sell"]).default("buy"),
@@ -3148,6 +3332,7 @@ app.get("/api/routes", async (req, res) => {
         baseAsset,
         quoteAsset: "USD",
         markPrice: null,
+        oraclePrice: null,
         fundingRate: null,
         openInterest: null,
         volume24h: null,
@@ -3171,6 +3356,10 @@ app.get("/api/routes", async (req, res) => {
       venue: market.venue,
       network: market.network,
       markPrice: market.markPrice ?? null,
+      oraclePrice: market.oraclePrice ?? null,
+      // Last trade and executable bid/ask are separate from mark and oracle.
+      // Consumers must not substitute one for another.
+      markPriceStatus: market.markPrice == null ? "unavailable" : "available",
       fundingRate: market.fundingRate ?? null,
       openInterest: market.openInterest ?? null,
             volume24h: market.volume24h,
@@ -3213,21 +3402,10 @@ app.get("/api/routes", async (req, res) => {
 
     const historyWarnings: string[] = [];
     let spreadHistory: StoredSpreadPoint[] = [];
+    // Read-only: history is sampled by the background timer
+    // (backgroundSpreadSampleRunning); this GET never inserts or prunes rows.
     try {
-      const hyper = candidates.find((candidate) => candidate.venue === "hyperliquid");
-      const dydx = candidates.find((candidate) => candidate.venue === "dydx");
-      const hyperPrice = hyper?.markPrice == null ? null : Number(hyper.markPrice);
-      const dydxPrice = dydx?.markPrice == null ? null : Number(dydx.markPrice);
-
-      if (
-        hyperPrice !== null && dydxPrice !== null &&
-        Number.isFinite(hyperPrice) && Number.isFinite(dydxPrice) &&
-        hyperPrice > 0 && dydxPrice > 0
-      ) {
-        spreadHistory = await recordSpreadObservation(hyperPrice, dydxPrice);
-      } else {
-       spreadHistory = await getStoredSpreadHistory(96);
-      }
+      spreadHistory = await getStoredSpreadHistory(96);
     } catch (historyError) {
       console.error("Spread history persistence failed:", historyError);
       historyWarnings.push("Server spread history is temporarily unavailable.");
@@ -3261,6 +3439,9 @@ app.get("/api/routes", async (req, res) => {
         time: point.time,
         spreadPct: point.spreadPct,
       })),
+      // Latest sampler outcome, in the shared stable schema. A non-"valid" status
+      // means no spread was stored for that sample; it is never a zero spread.
+      spreadSampleStatus: toSpreadSampleStatusPayload(lastSpreadClassification),
       executionEnabled: false,
       note:
         "Reference market data only. This endpoint does not submit orders or identify an executable route.",
@@ -3314,6 +3495,7 @@ app.get("/api/routes", async (req, res) => {
         ...(historyReadWarning ? [historyReadWarning] : []),
       ],
       spreadHistory: savedSpreadHistory,
+      spreadSampleStatus: toSpreadSampleStatusPayload(lastSpreadClassification, `Live route comparison failed: ${message}`),
       executionEnabled: false,
       note:
         "History-only fallback. These saved observations are not live quotes, and this endpoint does not submit orders.",
@@ -3439,12 +3621,15 @@ function assistantRateLimitAllows(clientKey: string): boolean {
   return true;
 }
 
-async function callLocalAssistantTool(path: string, method: "GET" | "POST", body?: Record<string, unknown>) {
+async function callLocalAssistantTool(path: string, method: "GET" | "POST", body?: Record<string, unknown>, testerToken?: string) {
   const response = await fetch(`http://127.0.0.1:${port}${path}`, {
     method,
     headers: {
       "Content-Type": "application/json",
       ...(BETA_ACCESS_CODE ? { "X-ARRAKIS-BETA-CODE": BETA_ACCESS_CODE } : {}),
+      // Tester-scoped routes (risk persistence) run as the caller only when the
+      // caller's own bearer token is forwarded. Never a server-held credential.
+      ...(testerToken ? { Authorization: `Bearer ${testerToken}` } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(25_000),
@@ -3457,7 +3642,10 @@ async function callLocalAssistantTool(path: string, method: "GET" | "POST", body
   return payload;
 }
 
-async function executeAssistantTool(name: string, rawArguments: string): Promise<unknown> {
+const TESTER_SIGNIN_REQUIRED_FOR_RISK_TOOLS = "Risk assessment and historical replay save tester-owned records. Sign in to use them.";
+
+async function executeAssistantTool(name: string, rawArguments: string, testerToken?: string): Promise<unknown> {
+
   let args: Record<string, unknown>;
   try {
     const decoded: unknown = JSON.parse(rawArguments || "{}");
@@ -3495,7 +3683,8 @@ async function executeAssistantTool(name: string, rawArguments: string): Promise
     });
     const parsed = schema.safeParse(args);
     if (!parsed.success) return { error: "Invalid risk-assessment inputs." };
-    return callLocalAssistantTool("/api/risk-assessment", "POST", parsed.data);
+    if (!testerToken) return { error: TESTER_SIGNIN_REQUIRED_FOR_RISK_TOOLS };
+    return callLocalAssistantTool("/api/risk-assessment", "POST", parsed.data, testerToken);
   }
   if (name === "replay_historical_risk") {
     const schema = z.object({
@@ -3511,7 +3700,8 @@ async function executeAssistantTool(name: string, rawArguments: string): Promise
     });
     const parsed = schema.safeParse(args);
     if (!parsed.success) return { error: "Invalid historical replay inputs." };
-    const payload = await callLocalAssistantTool("/api/risk-backtest", "POST", parsed.data) as Record<string, unknown>;
+    if (!testerToken) return { error: TESTER_SIGNIN_REQUIRED_FOR_RISK_TOOLS };
+    const payload = await callLocalAssistantTool("/api/risk-backtest", "POST", parsed.data, testerToken) as Record<string, unknown>;
     return {
       mode: payload.mode,
       scenario: payload.scenario,
@@ -3937,6 +4127,9 @@ app.post("/api/assistant", async (req, res) => {
   }
 
   try {
+    // Optional: Intelligence stays public. A signed-in caller's own token is
+    // forwarded only to tester-scoped risk tools, which then run as that tester.
+    const assistantTesterToken = (req.get("Authorization") ?? "").match(/^Bearer ([A-Za-z0-9_-]{40,100})$/)?.[1];
     const toolsUsed = new Set<string>();
     const assistantToolResults: Array<{ name: string; result: unknown }> = [];
     const allowedTools = getAssistantToolsForMessage(parsed.data.message);
@@ -3982,7 +4175,7 @@ app.post("/api/assistant", async (req, res) => {
           if (name) toolsUsed.add(name);
           let toolResult: unknown;
           try {
-            toolResult = await executeAssistantTool(name, JSON.stringify(call.args ?? {}));
+            toolResult = await executeAssistantTool(name, JSON.stringify(call.args ?? {}), assistantTesterToken);
           } catch (toolError) {
             toolResult = { error: toolError instanceof Error ? toolError.message : "Tool call failed." };
           }
@@ -4025,7 +4218,7 @@ app.post("/api/assistant", async (req, res) => {
           if (name) toolsUsed.add(name);
           let toolResult: unknown;
           try {
-            toolResult = await executeAssistantTool(name, rawArguments);
+            toolResult = await executeAssistantTool(name, rawArguments, assistantTesterToken);
           } catch (toolError) {
             toolResult = { error: toolError instanceof Error ? toolError.message : "Tool call failed." };
           }
@@ -4054,7 +4247,7 @@ app.post("/api/assistant", async (req, res) => {
           if (name) toolsUsed.add(name);
           let toolResult: unknown;
           try {
-            toolResult = await executeAssistantTool(name, rawArguments);
+            toolResult = await executeAssistantTool(name, rawArguments, assistantTesterToken);
           } catch (toolError) {
             toolResult = { error: toolError instanceof Error ? toolError.message : "Tool call failed." };
           }
@@ -4090,6 +4283,10 @@ app.post("/api/assistant", async (req, res) => {
   }
 });
 // --------------------------------------------------------------------------
+
+// Fail fast on invalid local reference-provider configuration. This performs no
+// network request, so an upstream market-data outage cannot block startup.
+assertReferenceProviderConfig();
 
 const server = app.listen(port, "0.0.0.0", () => {
   console.log(`ARRAKIS API listening on port ${port}`);

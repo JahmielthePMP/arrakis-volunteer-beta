@@ -22,7 +22,7 @@ services:
       - key: ARRAKIS_ADMIN_API_KEY
         sync: false
       - key: ARRAKIS_HYPERLIQUID_NETWORK
-        value: testnet
+        value: mainnet
       - key: ARRAKIS_AI_PROVIDER
         value: gemini
       - key: GEMINI_API_KEY

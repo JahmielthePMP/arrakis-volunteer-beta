@@ -20,7 +20,10 @@ export interface NormalizedMarket {
   symbol: string;
   baseAsset: string;
   quoteAsset: string;
+  // Mark is null when the venue does not expose a confirmed mark source.
+  // Oracle is never substituted for mark.
   markPrice: number | null;
+  oraclePrice: number | null;
   fundingRate: number | null;
   openInterest: number | null;
   priceChange24h: number | null;

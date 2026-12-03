@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
-    "test:paper": "tsx --test ../scripts/paper-execution.test.mjs ../scripts/market-alignment.test.mjs"
+    "test:paper": "tsx --test ../scripts/paper-execution.test.mjs ../scripts/market-alignment.test.mjs ../scripts/reference-data.test.mjs ../scripts/price-semantics.test.mjs ../scripts/spread-classifier.test.mjs"
   },
   "dependencies": {
     "cors": "^2.8.6",

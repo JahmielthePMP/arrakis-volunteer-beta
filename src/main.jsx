@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createChart, CandlestickSeries, LineSeries, AreaSeries } from 'lightweight-charts'
 import './style.css'
@@ -9,7 +9,7 @@ const REQUIRE_BETA_ACCESS = import.meta.env.VITE_REQUIRE_BETA_ACCESS === 'true'
 const PAPER_VENUE = import.meta.env.VITE_PAPER_VENUE || 'hyperliquid'
 const BETA_CODE_SESSION_KEY = 'arrakis-beta-access-code'
 const TESTER_TOKEN_KEY = 'arrakis-tester-token'
-const BINANCE_SPOT = 'https://data-api.binance.vision/api/v3'
+
 
 function apiFetch(url, options = {}) {
   const headers = new Headers(options.headers || {})
@@ -22,6 +22,50 @@ function apiFetch(url, options = {}) {
     // Storage can be disabled; the API returns its normal authorization error.
   }
   return fetch(url, { ...options, headers })
+}
+
+// Reference market data (spot prices, candles, depth) is served by the ARRAKIS
+// backend, which validates upstream responses, caches them and reports source
+// and freshness metadata. The browser never calls the upstream provider directly.
+async function fetchReference(path) {
+  const response = await apiFetch(`${API_BASE}/api/reference${path}`)
+  const payload = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(payload.error || `Reference data request failed (HTTP ${response.status}).`)
+  return payload
+}
+
+// Human-readable source and freshness label. Stale data is always labelled STALE
+// and carries the backend's warning text in the tooltip.
+// Maps the backend spreadSampleStatus payload to display text. A spread
+// percentage is never produced here: unavailable and invalid states carry only a
+// reason, so they can never render as 0%.
+const SPREAD_STATUS_HEADLINES = {
+  valid: 'Spread sampled from confirmed, fresh marks',
+  unavailable: 'Spread not recorded: a venue has no confirmed mark this cycle',
+  invalid: 'Spread not recorded: a mark failed validation or is stale',
+  not_sampled_yet: 'Spread sampling has not run yet',
+  sampler_error: 'Spread sampling failed this cycle',
+}
+
+function toSpreadSampleStatusView(status) {
+  if (!status || typeof status !== 'object' || typeof status.status !== 'string') return null
+  const headline = SPREAD_STATUS_HEADLINES[status.status] ?? 'Spread sampling status unknown'
+  const legs = Array.isArray(status.legs)
+    ? status.legs.map((leg) => ({
+        venue: String(leg?.venue ?? 'unknown venue'),
+        message: String(status.legMessages?.[leg?.venue] ?? leg?.code ?? 'no detail'),
+      }))
+    : []
+  return { status: status.status, headline, legs }
+}
+
+function referenceLabel(metadata) {
+  if (!metadata) return 'Reference data unavailable'
+  const source = metadata.source === 'binance' ? 'Binance spot' : String(metadata.source || 'reference')
+  const seconds = Math.max(0, Math.round((Number(metadata.ageMs) || 0) / 1000))
+  const freshness = metadata.status === 'stale' ? 'STALE' : 'live'
+  const base = `${source} via ARRAKIS · ${freshness} · ${seconds}s old`
+  return metadata.status === 'stale' && metadata.warning ? `${base} · ${metadata.warning}` : base
 }
 
 function TokenIcon({ asset, size = 32 }) {
@@ -101,18 +145,30 @@ function useReferenceData(selectedVenue) {
 
         const sol = markets.find(
           (market) =>
+            (market.baseAsset?.toUpperCase() === 'SOL' ||
+              market.symbol?.toUpperCase().startsWith('SOL-')) &&
+            market.markPrice != null,
+        ) ?? markets.find(
+          (market) =>
             market.baseAsset?.toUpperCase() === 'SOL' ||
             market.symbol?.toUpperCase().startsWith('SOL-'),
         )
 
         if (cancelled) return
 
+        // Label the venue that actually supplied the row, not the selected filter.
+        const supplyingVenueName = sol?.venue === 'dydx'
+          ? 'dYdX reference data'
+          : sol?.venue === 'hyperliquid'
+            ? 'Hyperliquid reference data'
+            : null
         const venueName =
-          selectedVenue === 'all'
+          supplyingVenueName ??
+          (selectedVenue === 'all'
             ? 'All venues'
             : selectedVenue === 'dydx'
               ? 'dYdX reference data'
-              : 'Hyperliquid reference data'
+              : 'Hyperliquid reference data')
 
         if (!sol) {
           setMarketPrice(null)
@@ -179,22 +235,15 @@ setOpenInterestStatus(
 
     async function load24HourChange() {
       try {
-        const response = await fetch(
-          `${BINANCE_SPOT}/ticker/24hr?symbol=SOLUSDT`,
-        )
-
-        if (!response.ok) {
-          throw new Error('Binance 24-hour ticker request failed')
-        }
-
-        const result = await response.json()
-        const change = Number(result.priceChangePercent)
+        const payload = await fetchReference('/prices')
+        const solQuote = (Array.isArray(payload.prices) ? payload.prices : []).find((item) => item.asset === 'SOL')
+        const change = Number(solQuote?.change24h)
 
         if (!cancelled && Number.isFinite(change)) {
           setMarketChange(change)
         }
       } catch (error) {
-        console.error('Failed to load Binance 24-hour change:', error)
+        console.error('Failed to load 24-hour reference change:', error)
       }
     }
 
@@ -238,7 +287,7 @@ function SolChart({ asset = 'SOL' }) {
   const [tool, setTool] = useState('crosshair')
   const [showEma, setShowEma] = useState(false)
   const [showSma, setShowSma] = useState(false)
-  const [chartStatus, setChartStatus] = useState('Loading Binance spot candles')
+  const [chartStatus, setChartStatus] = useState('Loading reference candles')
   const [measurement, setMeasurement] = useState(null)
   const [drawings, setDrawings] = useState(0)
 
@@ -310,13 +359,12 @@ function SolChart({ asset = 'SOL' }) {
   useEffect(() => {
     let cancelled = false
     async function loadCandles() {
-      setChartStatus('Loading Binance spot candles')
+      setChartStatus('Loading reference candles')
       try {
-        const response = await fetch(`${BINANCE_SPOT}/klines?symbol=${asset}USDT&interval=${timeframe}&limit=200`)
-        if (!response.ok) throw new Error('Chart request failed')
-        const rows = await response.json()
+        const payload = await fetchReference(`/klines?asset=${encodeURIComponent(asset)}&interval=${encodeURIComponent(timeframe)}&limit=200`)
         if (cancelled || !candleRef.current) return
-        const candles = rows.map((row) => ({ time: Math.floor(Number(row[0]) / 1000), open: Number(row[1]), high: Number(row[2]), low: Number(row[3]), close: Number(row[4]) })).filter((row) => Number.isFinite(row.time) && Number.isFinite(row.close))
+        const rows = Array.isArray(payload.candles) ? payload.candles : []
+        const candles = rows.map((row) => ({ time: Math.floor(Number(row.openTime) / 1000), open: Number(row.open), high: Number(row.high), low: Number(row.low), close: Number(row.close) })).filter((row) => Number.isFinite(row.time) && Number.isFinite(row.close))
         const line = candles.map((row) => ({ time: row.time, value: row.close }))
         candleRef.current.setData(candles)
         lineRef.current?.setData(line)
@@ -336,9 +384,9 @@ function SolChart({ asset = 'SOL' }) {
         }).filter(Boolean)
         smaRef.current?.setData(smaData)
         chartRef.current?.timeScale().fitContent()
-        setChartStatus(`Binance ${asset}/USDT spot reference · ${candles.length} candles`)
-      } catch {
-        if (!cancelled) setChartStatus('Chart data unavailable')
+        setChartStatus(`${referenceLabel(payload.metadata)} · ${candles.length} candles`)
+      } catch (error) {
+        if (!cancelled) setChartStatus(`Chart data unavailable · ${error instanceof Error ? error.message : 'retrying'}`)
       }
     }
     loadCandles()
@@ -363,7 +411,7 @@ function SolChart({ asset = 'SOL' }) {
   return (
     <section className="panel chart-panel">
       <div className="panel-heading chart-heading">
-        <div><div className="eyebrow">MARKET CHART</div><h2>{asset} / USDT</h2><p className="muted small">Public spot reference · Sandbox settlement</p></div>
+        <div><div className="eyebrow">MARKET CHART</div><h2>{asset} / USDT</h2><p className="muted small">Binance spot reference (not perpetual mark or execution price) · Sandbox settlement</p></div>
         <div className="timeframes" aria-label="Chart timeframe">{['1m', '5m', '15m', '1h', '4h', '1d', '1w'].map((frame) => <button key={frame} type="button" className={timeframe === frame ? 'timeframe active' : 'timeframe'} onClick={() => setTimeframe(frame)}>{frame}</button>)}</div>
       </div>
       <div className="arrakis-chart-toolbar" role="toolbar" aria-label="Chart tools">
@@ -372,7 +420,7 @@ function SolChart({ asset = 'SOL' }) {
       </div>
       <div className="chart-canvas" ref={containerRef} />
       {measurement && <div className="arrakis-measure-readout">{measurement.pending ? `Ruler start: ${money(measurement.startPrice, 4)} · select an end point` : `Move ${measurement.delta >= 0 ? '+' : ''}${money(measurement.delta, 4)} (${measurement.percent >= 0 ? '+' : ''}${money(measurement.percent, 2)}%) · ${money(measurement.startPrice, 4)} → ${money(measurement.endPrice, 4)} · approx. ${measurement.bars ?? '—'} bars`} <button type="button" onClick={() => { setMeasurement(null); firstMeasureRef.current = null }}>Dismiss</button></div>}
-      <div className="chart-footnote"><span className="live-dot" />{chartStatus}<span className="muted"> · {drawings} horizontal level(s) · data is not venue execution price</span></div>
+      <div className="chart-footnote"><span className="live-dot" />{chartStatus}<span className="muted"> · {drawings} horizontal level(s) · Binance spot candles · not a perpetual mark, oracle or execution price</span></div>
     </section>
   )
 }
@@ -473,6 +521,7 @@ function RouteComparison() {
   const [error, setError] = useState('')
   const [lastUpdated, setLastUpdated] = useState(null)
   const [spreadHistory, setSpreadHistory] = useState([])
+  const [spreadSampleStatusView, setSpreadSampleStatusView] = useState(null)
   const [fillVenue, setFillVenue] = useState('hyperliquid')
   const [fillSide, setFillSide] = useState('buy')
   const [fillSize, setFillSize] = useState('10')
@@ -498,6 +547,7 @@ function RouteComparison() {
 
         if (cancelled) return
         setPayload(result)
+        setSpreadSampleStatusView(toSpreadSampleStatusView(result?.spreadSampleStatus))
         setSpreadHistory(
           Array.isArray(result?.spreadHistory)
             ? result.spreadHistory
@@ -513,6 +563,7 @@ function RouteComparison() {
         setLastUpdated(new Date())
       } catch (requestError) {
         if (cancelled) return
+        setSpreadSampleStatusView(null)
         setError(
           requestError instanceof Error
             ? requestError.message
@@ -765,6 +816,29 @@ const spreadPolyline = spreadHistory
         </div>
       )}
 
+{spreadSampleStatusView && (
+  <div
+    role="status"
+    data-spread-status={spreadSampleStatusView.status}
+    style={{
+      padding: '10px 16px',
+      marginBottom: 14,
+      background: '#111318',
+      border: '1px solid #282B32',
+      borderRadius: 10,
+      fontSize: 13,
+    }}
+  >
+    <div className="eyebrow">SPREAD SAMPLING</div>
+    <div style={{ fontWeight: 600, marginTop: 4 }}>{spreadSampleStatusView.headline}</div>
+    {spreadSampleStatusView.legs.map((leg) => (
+      <div key={leg.venue} style={{ color: '#9AA0AA', marginTop: 2 }}>
+        {leg.venue}: {leg.message}
+      </div>
+    ))}
+  </div>
+)}
+
 {spreadHistory.length > 0 && (
   <div
     style={{
@@ -869,7 +943,12 @@ const spreadPolyline = spreadHistory
                     )}`}
               </div>
               <div className="muted tiny" style={{ marginTop: 5, marginBottom: 16 }}>
-                Mark price
+                {candidate.markPrice == null
+                  ? `Mark unavailable: ${candidate.venue === 'dydx' ? 'dYdX exposes no confirmed mark price (oracle is shown separately, not as mark)' : 'venue returned no mark'}`
+                  : 'Mark price (venue mark)'}
+                {candidate.oraclePrice != null && (
+                  <div style={{ marginTop: 3 }}>Oracle ${money(candidate.oraclePrice, Number(candidate.oraclePrice) < 1 ? 5 : 2)} · distinct from mark</div>
+                )}
               </div>
 
               <div className="data-row">
@@ -1060,7 +1139,9 @@ const spreadPolyline = spreadHistory
                       : `$${money(fillEstimate.averageFillPrice, 4)}`}
                   </div>
                   <div className="stat-detail">
-                    Filled amount only
+                    {fillEstimate.priceBasis === 'executable_book'
+                      ? 'Executable order-book price (not mark or spot)'
+                      : 'Filled amount only'}
                   </div>
                 </div>
 
@@ -1266,30 +1347,21 @@ function useReferencePrices() {
     let cancelled = false
     async function loadPrices() {
       try {
-        const results = await Promise.allSettled(
-          Object.keys(MARKET_ASSETS).map(async (asset) => {
-            const symbol = MARKET_ASSETS[asset].binanceSymbol
-            const response = await fetch(`${BINANCE_SPOT}/ticker/24hr?symbol=${symbol}`)
-            if (!response.ok) throw new Error(`Could not load ${symbol}`)
-            const result = await response.json()
-            const price = Number(result.lastPrice)
-            const bid = Number(result.bidPrice)
-            const ask = Number(result.askPrice)
-            if (!Number.isFinite(price) || price <= 0) throw new Error(`Invalid ${symbol} price`)
-            return [asset, {
-              price,
-              change24h: Number.isFinite(Number(result.priceChangePercent)) ? Number(result.priceChangePercent) : 0,
-              bid: Number.isFinite(bid) ? bid : price,
-              ask: Number.isFinite(ask) ? ask : price,
-            }]
-          }),
-        )
+        const payload = await fetchReference('/prices')
         if (cancelled) return
-        const entries = results.filter((result) => result.status === 'fulfilled').map((result) => result.value)
+        const entries = (Array.isArray(payload.prices) ? payload.prices : [])
+          .filter((item) => MARKET_ASSETS[item.asset] && Number.isFinite(Number(item.price)) && Number(item.price) > 0)
+          .map((item) => [item.asset, {
+            price: Number(item.price),
+            change24h: Number.isFinite(Number(item.change24h)) ? Number(item.change24h) : 0,
+            bid: Number.isFinite(Number(item.bid)) ? Number(item.bid) : Number(item.price),
+            ask: Number.isFinite(Number(item.ask)) ? Number(item.ask) : Number(item.price),
+          }])
         if (!entries.length) throw new Error('No reference markets returned a valid price')
         setPrices((previous) => ({ ...previous, USDC: { price: 1, change24h: 0, bid: 1, ask: 1 }, ...Object.fromEntries(entries) }))
-        setStatus(entries.length === Object.keys(MARKET_ASSETS).length ? 'Live reference prices connected' : 'Partial market data connected')
-        setLastUpdated(new Date().toISOString())
+        const label = referenceLabel(payload.metadata)
+        setStatus(entries.length === Object.keys(MARKET_ASSETS).length ? label : `Partial reference data · ${label}`)
+        setLastUpdated(payload.metadata?.receivedAt || new Date().toISOString())
       } catch (error) {
         if (!cancelled) setStatus('Reference prices unavailable · retrying')
         console.warn('ARRAKIS sandbox price refresh failed:', error)
@@ -1303,45 +1375,98 @@ function useReferencePrices() {
   return { prices, status, lastUpdated }
 }
 
+// Server-owned account state. The browser keeps this in memory only and never
+// writes it to localStorage. Status is 'loading' until a server snapshot arrives,
+// then 'confirmed'; a failed refresh after that moves it to 'stale', and a failed
+// first load is 'unavailable'. Local fallback balances are never shown as confirmed.
 function useSandboxAccount() {
-  const [account, setAccount] = useState(() => {
-    try {
-      const saved = localStorage.getItem(SANDBOX_STORAGE_KEY)
-      if (!saved) return EMPTY_ACCOUNT()
-      const parsed = JSON.parse(saved)
-      return {
-        balances: { ...INITIAL_TEST_BALANCES, ...(parsed.balances || {}) },
-        positions: Array.isArray(parsed.positions) ? parsed.positions : [],
-        orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-        fills: Array.isArray(parsed.fills) ? parsed.fills : [],
-      }
-    } catch {
-      return EMPTY_ACCOUNT()
+  const [state, setState] = useState({ account: EMPTY_ACCOUNT(), status: 'loading', fetchedAt: null, error: '' })
+  const requestSequenceRef = useRef(0)
+  const appliedSequenceRef = useRef(0)
+
+  // setAccount(object): a server snapshot returned by a mutation (confirmed).
+  // setAccount(fn): in-memory update only (used by the legacy simulation loop); status is unchanged.
+  const setAccount = useCallback((next) => {
+    if (typeof next === 'function') {
+      setState((previous) => {
+        const account = next(previous.account)
+        return account === previous.account ? previous : { ...previous, account }
+      })
+      return
     }
-  })
+    if (!next || typeof next !== 'object') return
+    const sequence = ++requestSequenceRef.current
+    if (sequence < appliedSequenceRef.current) return
+    appliedSequenceRef.current = sequence
+    setState({ account: next, status: 'confirmed', fetchedAt: new Date().toISOString(), error: '' })
+  }, [])
 
   useEffect(() => {
     let cancelled = false
     if (!localStorage.getItem(TESTER_TOKEN_KEY)) return undefined
     const refreshAccount = async () => {
+      // Sequence assigned at issue time: a slower, older response cannot overwrite a newer snapshot.
+      const issued = ++requestSequenceRef.current
       try {
         const response = await apiFetch(`${API_BASE}/api/tester/account`)
         const payload = await response.json().catch(() => ({}))
         if (!response.ok) throw new Error(payload.error || 'Could not load the server sandbox account.')
-        if (!cancelled && payload.account) setAccount(payload.account)
-      } catch (error) { console.warn('ARRAKIS server account refresh failed:', error) }
+        if (cancelled || !payload.account) return
+        if (issued < appliedSequenceRef.current) return
+        appliedSequenceRef.current = issued
+        setState({ account: payload.account, status: 'confirmed', fetchedAt: new Date().toISOString(), error: '' })
+      } catch (error) {
+        if (cancelled) return
+        const message = error instanceof Error ? error.message : 'Server account unavailable.'
+        setState((previous) => ({ ...previous, status: previous.fetchedAt ? 'stale' : 'unavailable', error: message }))
+      }
     }
     refreshAccount()
     const timer = window.setInterval(refreshAccount, 15000)
     return () => { cancelled = true; window.clearInterval(timer) }
   }, [])
 
-  useEffect(() => {
-    try { localStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(account)) }
-    catch (error) { console.warn('Could not persist ARRAKIS sandbox account:', error) }
-  }, [account])
+  return [state.account, setAccount, { status: state.status, fetchedAt: state.fetchedAt, error: state.error }]
+}
 
-  return [account, setAccount]
+// Read-only export of the legacy browser record. Nothing is parsed, imported,
+// migrated, modified or deleted; the stored text is downloaded byte-for-byte.
+// Returns a status object so the UI can report what happened.
+function exportLegacySandboxRecord() {
+  let raw = null
+  try { raw = window.localStorage.getItem(SANDBOX_STORAGE_KEY) } catch (error) {
+    return { ok: false, message: `Browser storage is unavailable: ${error instanceof Error ? error.message : 'unknown error'}.` }
+  }
+  if (raw === null) {
+    return { ok: false, found: false, message: 'No legacy sandbox record exists in this browser. Nothing to export.' }
+  }
+  const bytes = new TextEncoder().encode(raw).length
+  const filename = `arrakis-legacy-sandbox-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+  try {
+    const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    // Revoke after the download has had a chance to start.
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (error) {
+    return { ok: false, found: true, bytes, message: `Download failed: ${error instanceof Error ? error.message : 'unknown error'}.` }
+  }
+  return { ok: true, found: true, bytes, filename, message: `Download started: ${filename} (${bytes.toLocaleString()} bytes). Check your browser's downloads to confirm the file saved.` }
+}
+
+// Read-only status of the legacy key, used to show existence and size before export.
+function legacySandboxRecordStatus() {
+  try {
+    const raw = window.localStorage.getItem(SANDBOX_STORAGE_KEY)
+    if (raw === null) return { found: false, bytes: 0 }
+    return { found: true, bytes: new TextEncoder().encode(raw).length }
+  } catch {
+    return { found: false, bytes: 0, unavailable: true }
+  }
 }
 
 const usd = (value) => `$${money(value, 2)}`
@@ -1388,24 +1513,84 @@ function makePosition({ id, asset, side, quantity, entryPrice, leverage, takePro
   return { id, asset, pair: `${asset}-PERP`, side, quantity, entryPrice, leverage, takeProfit: Number(takeProfit) || null, stopLoss: Number(stopLoss) || null, margin, createdAt }
 }
 
-function AccountBalanceStrip({ account, prices, onClaimFunds }) {
+function AccountBalanceStrip({ account, prices, onClaimFunds, confirmed = true }) {
+  const hide = (value) => (confirmed ? value : '—')
   return (
-    <div className="sandbox-account-strip">
-      <div className="sandbox-equity">
-        <span className="sandbox-label">SANDBOX EQUITY · SERVER ACCOUNT</span>
-        <strong>{usd(accountEquity(account, prices))}</strong>
+    <>
+      <div className="sandbox-account-strip">
+        <div className="sandbox-equity">
+          <span className="sandbox-label">SANDBOX EQUITY · SERVER ACCOUNT</span>
+          <strong>{hide(usd(accountEquity(account, prices)))}</strong>
+        </div>
+        <div className="sandbox-balance-items">
+          {['USDC', 'ETH', 'SOL', 'BNB'].map((asset) => (
+            <div className="sandbox-balance-item" key={asset}>
+              <span className="sandbox-balance-asset"><TokenIcon asset={asset} size={22} />{asset}</span>
+              <strong>{hide(tokenAmount(account.balances[asset] || 0))}</strong>
+            </div>
+          ))}
+        </div>
+        <button type="button" className="sandbox-faucet-button" onClick={onClaimFunds}>
+          + Get test funds
+        </button>
       </div>
-      <div className="sandbox-balance-items">
-        {['USDC', 'ETH', 'SOL', 'BNB'].map((asset) => (
-          <div className="sandbox-balance-item" key={asset}>
-            <span className="sandbox-balance-asset"><TokenIcon asset={asset} size={22} />{asset}</span>
-            <strong>{tokenAmount(account.balances[asset] || 0)}</strong>
-          </div>
-        ))}
-      </div>
-      <button type="button" className="sandbox-faucet-button" onClick={onClaimFunds}>
-        + Get test funds
+      {/* Separate, fixed-height row: export status and feedback never resize the strip above. */}
+      <LegacyExportControl />
+    </>
+  )
+}
+
+// Shows whether the legacy browser record exists and its size, and reports the
+// outcome of an export. The stored data is never modified. Its row has a reserved
+// height and wraps text, so status and feedback cannot shift surrounding layout.
+function LegacyExportControl() {
+  const [status, setStatus] = useState(() => legacySandboxRecordStatus())
+  const [notice, setNotice] = useState('')
+
+  function handleExport() {
+    const result = exportLegacySandboxRecord()
+    setNotice(result.message)
+    setStatus(legacySandboxRecordStatus())
+  }
+
+  const summary = status.unavailable
+    ? 'Browser storage unavailable'
+    : status.found
+      ? `Legacy record present · ${status.bytes.toLocaleString()} bytes`
+      : 'No legacy record in this browser'
+
+  return (
+    <div
+      className="legacy-export-control"
+      style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), max-content))',
+        alignItems: 'center',
+        gap: '8px 12px',
+        minHeight: '44px',
+        padding: '6px 0',
+        boxSizing: 'border-box',
+        width: '100%',
+      }}
+    >
+      <span className="muted tiny" style={{ overflowWrap: 'anywhere' }}>{summary}</span>
+      <button
+        type="button"
+        className="sandbox-faucet-button"
+        onClick={handleExport}
+        disabled={!status.found}
+        title="Download the untouched legacy browser record. Nothing is imported, modified or deleted."
+        style={{ justifySelf: 'start' }}
+      >
+        Export legacy record
       </button>
+      <span
+        role="status"
+        className="muted tiny"
+        style={{ gridColumn: '1 / -1', minHeight: '1.4em', overflowWrap: 'anywhere' }}
+      >
+        {notice}
+      </span>
     </div>
   )
 }
@@ -1418,13 +1603,11 @@ function OrderBookPanel({ asset }) {
     let cancelled = false
     async function loadBook() {
       try {
-        const symbol = MARKET_ASSETS[asset].binanceSymbol
-        const response = await fetch(`${BINANCE_SPOT}/depth?symbol=${symbol}&limit=5`)
-        if (!response.ok) throw new Error('Order book unavailable')
-        const result = await response.json()
+        const payload = await fetchReference(`/orderbook?asset=${encodeURIComponent(asset)}&limit=5`)
         if (cancelled) return
+        const result = payload.orderbook || {}
         setBook({ bids: result.bids || [], asks: result.asks || [] })
-        setStatus('Live reference depth')
+        setStatus(referenceLabel(payload.metadata))
       } catch {
         if (!cancelled) setStatus('Order book unavailable')
       }
@@ -1635,7 +1818,7 @@ function TradePage({ account, setAccount, prices, priceStatus }) {
 }
 
 
-function AssistantConsole({ account, prices, priceStatus, data }) {
+function AssistantConsole({ account, prices, priceStatus, data, accountConfirmed = false }) {
   const quickPrompts = [
     'Analyze current SOL market context and identify risks before a simulated trade.',
     'Assess the risk of a hypothetical 10 SOL long and explain what data is missing.',
@@ -1698,7 +1881,9 @@ function AssistantConsole({ account, prices, priceStatus, data }) {
     setError('')
     setMessages((previous) => [...previous, { role: 'user', content: text }])
     setBusy(true)
-    const safeAccount = {
+    // Only send account context when the server account is confirmed. Fallback
+    // or stale balances must never reach the assistant as if they were current.
+    const safeAccount = accountConfirmed ? {
       balances: account.balances,
       openPositions: (account.positions || []).map((position) => ({
         asset: position.asset, side: position.side, quantity: position.quantity,
@@ -1713,7 +1898,7 @@ function AssistantConsole({ account, prices, priceStatus, data }) {
         pair: fill.pair, side: fill.side || fill.event, quantity: fill.quantity,
         price: fill.price, pnl: fill.pnl, createdAt: fill.createdAt,
       })),
-    }
+    } : null
     const conversationHistory = messages.slice(-8)
       .filter((message) => message && (message.role === 'user' || message.role === 'assistant'))
       .map((message) => ({ role: message.role, content: String(message.content || '').slice(0, 3000) }))
@@ -1728,6 +1913,7 @@ function AssistantConsole({ account, prices, priceStatus, data }) {
         openInterest: data?.openInterest ?? null,
       },
       account: safeAccount,
+      accountContext: safeAccount ? 'confirmed' : 'unavailable',
     }
     try {
       const response = await apiFetch(`${API_BASE}/api/assistant`, {
@@ -1806,7 +1992,7 @@ function AssistantConsole({ account, prices, priceStatus, data }) {
   )
 }
 
-function FoundationPage({ page, data, account, setAccount, prices, onNavigate }) {
+function FoundationPage({ page, data, account, setAccount, prices, onNavigate, accountConfirmed = false }) {
   const [swapFrom, setSwapFrom] = useState('USDC')
   const [swapTo, setSwapTo] = useState('SOL')
   const [swapAmount, setSwapAmount] = useState('100')
@@ -1859,7 +2045,7 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate })
   }
 
   if (page === 'intelligence') {
-    return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>Intelligence<span className="accent-period">.</span></h1><p className="muted">AI-assisted DeFi analysis, execution-risk review and current market context.</p></div><span className="tag">AI ANALYST + MARKET DATA</span></section><AssistantConsole account={account} prices={prices} priceStatus={data.marketStatus} data={data} /><section className="sandbox-portfolio-summary">{assets.slice(1).map((asset) => <article className="panel" key={asset}><span className="sandbox-label">{asset}/USDC</span><strong>{prices[asset]?.price ? usd(prices[asset].price) : '—'}</strong><span className={Number(prices[asset]?.change24h) >= 0 ? 'positive' : 'negative'}>{prices[asset] ? `${Number(prices[asset].change24h) >= 0 ? '+' : ''}${money(prices[asset].change24h, 2)}% (24h)` : 'Loading'}</span></article>)}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">TRADING GUARDRAILS</div><h2>How ARRAKIS operates</h2></div><span className="sandbox-muted-pill">Simulation only</span></div><div className="sandbox-intel-grid"><div><span>Execution</span><strong>Local simulation</strong></div><div><span>Balances</span><strong>Test assets</strong></div><div><span>Market prices</span><strong>Public references</strong></div><div><span>AI Analyst</span><strong>Read-only</strong></div></div><p className="sandbox-footnote">Orders and swaps update your ARRAKIS sandbox account only. No wallet connection, venue order submission or blockchain transaction is part of this release.</p></section></div>
+    return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>Intelligence<span className="accent-period">.</span></h1><p className="muted">AI-assisted DeFi analysis, execution-risk review and current market context.</p></div><span className="tag">AI ANALYST + MARKET DATA</span></section><AssistantConsole account={account} prices={prices} priceStatus={data.marketStatus} data={data} accountConfirmed={accountConfirmed} /><section className="sandbox-portfolio-summary">{assets.slice(1).map((asset) => <article className="panel" key={asset}><span className="sandbox-label">{asset}/USDC</span><strong>{prices[asset]?.price ? usd(prices[asset].price) : '—'}</strong><span className={Number(prices[asset]?.change24h) >= 0 ? 'positive' : 'negative'}>{prices[asset] ? `${Number(prices[asset].change24h) >= 0 ? '+' : ''}${money(prices[asset].change24h, 2)}% (24h)` : 'Loading'}</span></article>)}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">TRADING GUARDRAILS</div><h2>How ARRAKIS operates</h2></div><span className="sandbox-muted-pill">Simulation only</span></div><div className="sandbox-intel-grid"><div><span>Execution</span><strong>Local simulation</strong></div><div><span>Balances</span><strong>Test assets</strong></div><div><span>Market prices</span><strong>Public references</strong></div><div><span>AI Analyst</span><strong>Read-only</strong></div></div><p className="sandbox-footnote">Orders and swaps update your ARRAKIS sandbox account only. No wallet connection, venue order submission or blockchain transaction is part of this release.</p></section></div>
   }
 
   return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>{config.title}<span className="accent-period">.</span></h1><p className="muted">{config.description}</p></div><button type="button" className="button button-primary" onClick={() => onNavigate('trade')}>Open trading terminal ↗</button></section></div>
@@ -1877,7 +2063,12 @@ function App() {
   const [activePage, setActivePage] = useState('overview')
   const data = useReferenceData('dydx')
   const { prices, status: priceStatus } = useReferencePrices()
-  const [account, setAccount] = useSandboxAccount()
+  const [account, setAccount, accountMeta] = useSandboxAccount()
+  const accountConfirmed = accountMeta.status === 'confirmed'
+  const accountBanner = accountMeta.status === 'confirmed' ? null
+    : accountMeta.status === 'loading' ? 'Loading server account…'
+    : accountMeta.status === 'stale' ? `Stale · last server update ${shortTime(accountMeta.fetchedAt)}. Figures may be out of date.`
+    : 'Server account unavailable. Balances are hidden until the server responds.'
 
   useEffect(() => {
     setAccount((previous) => {
@@ -1961,16 +2152,19 @@ function App() {
           <div className="breadcrumb"><span className="muted">ARRAKIS</span><span className="breadcrumb-divider">/</span><strong>{NAV_ITEMS.find((item) => item.id === activePage)?.label}</strong></div>
           <div className="topbar-right sandbox-topbar-right">
             <span className="mode-indicator sandbox-mode-indicator"><span className="live-dot" /> SIMULATION MODE</span>
-            <div className="sandbox-topbar-balance"><span className="muted tiny">SANDBOX USDC</span><strong>{usd(account.balances.USDC || 0)}</strong></div>
+            <div className="sandbox-topbar-balance"><span className="muted tiny">SANDBOX USDC</span><strong>{accountConfirmed ? usd(account.balances.USDC || 0) : '—'}</strong></div>
+
             <div className="avatar-mark">A</div>
           </div>
         </header>
 
         <main className="page-content">
-          <AccountBalanceStrip account={account} prices={prices} onClaimFunds={claimTestFunds} />
-          {activePage === 'overview' && <Overview account={account} prices={prices} onNavigate={navigate} />}
-          {activePage === 'trade' && <TradePage account={account} setAccount={setAccount} prices={prices} priceStatus={priceStatus} />}
-          {['swap', 'portfolio', 'intelligence'].includes(activePage) && <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} />}
+          {accountBanner && <p className="sandbox-notice error" role="status">{accountBanner}</p>}
+          <AccountBalanceStrip account={account} prices={prices} onClaimFunds={claimTestFunds} confirmed={accountConfirmed} />
+          {activePage === 'overview' && (accountConfirmed ? <Overview account={account} prices={prices} onNavigate={navigate} /> : <section className="panel"><p className="muted">Overview needs a confirmed server account. {accountBanner}</p></section>)}
+          {activePage === 'trade' && (accountConfirmed ? <TradePage account={account} setAccount={setAccount} prices={prices} priceStatus={priceStatus} /> : <section className="panel"><p className="muted">Trading is paused until the server account is confirmed. {accountBanner}</p></section>)}
+          {['swap', 'portfolio'].includes(activePage) && (accountConfirmed ? <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} /> : <section className="panel"><p className="muted">This page needs a confirmed server account. {accountBanner}</p></section>)}
+          {activePage === 'intelligence' && <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} accountConfirmed={accountConfirmed} />}
         </main>
 
         <footer className="app-footer"><span>ARRAKIS <span className="muted">· Built for clarity.</span></span><span className="muted">ARRAKIS server sandbox · Simulated balances · No on-chain orders</span></footer>

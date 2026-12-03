@@ -14,6 +14,28 @@ ARRAKIS is a simulated perpetual-trading workspace with multi-venue market refer
 
 Tester sign-in is required even in local development. In development, when no `ARRAKIS_BETA_ACCESS_CODE` is configured, testers can create accounts without the shared-password step.
 
+## Backend configuration
+
+### Beta access code (API admission barrier)
+
+- Variable: `ARRAKIS_BETA_ACCESS_CODE` (server environment). Store it in `server/.env` locally or in the host's secret store. Never commit it.
+- Request header: `X-ARRAKIS-BETA-CODE`. Every `/api/*` route requires this header to match the configured value, except `POST /api/beta/verify`, which the frontend uses to check the code.
+- In production the server returns 503 for `/api/*` if the variable is unset, so the API cannot run open.
+- In development, if the variable is unset, the header is not checked.
+- The beta code is an admission barrier for the private test. It is not individual tester authentication. Each tester still signs in with their own username and password, and the server issues a bearer token (`Authorization: Bearer <token>`) that isolates their account. The beta code should not be used as a tester's password.
+
+### Reference market data provider
+
+- Variable: `ARRAKIS_REFERENCE_PROVIDER`. Default: `binance` (used when unset or empty).
+- Supported values: `binance` only. Coinbase and Kraken are planned and are not implemented.
+- Validation runs once at startup. An unsupported value stops the server with a configuration error.
+- Startup validation makes no network request. A temporary outage of the upstream market-data provider does not prevent the server from starting.
+- When the upstream provider fails at request time, `/api/reference/*` returns 502 with a generic message and no upstream detail. If a recent successful response is still inside its stale window, the server returns it with `status: "stale"` and a non-null `warning` field. Live responses always have `warning: null`.
+- Cache TTLs: prices 5 s (stale window 30 s), order books 3 s (10 s), candles 60 s (300 s). The cache holds at most 500 entries. When it is full, the oldest-inserted entries are evicted first, and entries with an in-flight request are never evicted.
+- Reference data is public market data. It is not a venue execution path, and it does not enable live trading.
+
+Run the reference provider tests with `npm --prefix server run test:paper`.
+
 ## Private test deployment
 
 See [DEPLOYMENT-GUIDE.md](./DEPLOYMENT-GUIDE.md) and [PRIVATE-TEST-RUNBOOK.md](./PRIVATE-TEST-RUNBOOK.md). The frontend is prepared for Vercel; the Express API is prepared for Render. The private test uses a shared password plus individual tester credentials. Tester passwords are salted scrypt hashes and API sessions are opaque bearer tokens.
