@@ -153,6 +153,9 @@ app.use(express.json({ limit: "64kb" }));
 // Shared private-test password gate. This is an admission barrier, not per-user
 // authentication; individual tester credentials still isolate each sandbox account.
 const BETA_ACCESS_CODE = process.env.ARRAKIS_BETA_ACCESS_CODE?.trim() ?? "";
+// Public judge/demo access bypasses only the shared admission code. Tester sessions
+// and per-account authorization remain enforced by their individual routes.
+const PUBLIC_DEMO_MODE = process.env.ARRAKIS_PUBLIC_DEMO_MODE === "true";
 const betaVerificationAttempts = new Map<string, { startedAt: number; count: number }>();
 function codesMatch(candidate: string, expected: string): boolean {
   if (!candidate || !expected) return false;
@@ -172,6 +175,7 @@ function betaVerificationAllowed(key: string): boolean {
   return true;
 }
 app.post("/api/beta/verify", (req, res) => {
+  if (PUBLIC_DEMO_MODE) return res.json({ verified: true, mode: "public-demo" });
   if (!BETA_ACCESS_CODE) {
     if (process.env.NODE_ENV === "production") {
       return res.status(503).json({ error: "ARRAKIS private test password is not configured on the server." });
@@ -189,6 +193,7 @@ app.post("/api/beta/verify", (req, res) => {
   return res.json({ verified: true });
 });
 app.use("/api", (req, res, next) => {
+  if (PUBLIC_DEMO_MODE) return next();
   if (!BETA_ACCESS_CODE) {
     if (process.env.NODE_ENV === "production") {
       return res.status(503).json({ error: "ARRAKIS private test password is not configured on the server." });
