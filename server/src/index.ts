@@ -12,6 +12,7 @@ import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
+import { valueAccount } from "./account-valuation.js";
 
 // Diagnostic only: the most recent sampler outcome when no spread was stored.
 // Never written to spread_history and never reported as a spread value.
@@ -640,8 +641,49 @@ app.get("/api/admin/testers", async (req, res) => {
 // explicit POST actions, so a GET cannot mutate financial state.
 app.get("/api/tester/account", requireTester, async (_req, res) => {
   const account = await getTesterAccount(String(res.locals.testerId));
-  return res.json({ account, mode: "paper", persistence: "server", executionEnabled: false });
+  // Read-only valuation: reads the stored account and current market data, and
+  // writes nothing. Existing fields are unchanged; valuation is additive.
+  const marks = await collectValuationMarks(account);
+  const spotReference = await collectSpotReferenceForBalances(account);
+  const valuation = valueAccount(account, marks, spotReference);
+  return res.json({ account, valuation, mode: "paper", persistence: "server", executionEnabled: false });
 });
+
+// Marks come only from a venue's own mark field, at the position's venue and pair.
+// dYdX has no confirmed mark source, so dYdX positions are reported as unpriced.
+async function collectValuationMarks(account: { positions: Array<{ venue?: string; pair: string }> }) {
+  const venues = [...new Set(account.positions.map((position) => position.venue).filter(Boolean))] as string[];
+  const marks: Array<{ venue: string; pair: string; markPrice: number | null; ageMs: number | null }> = [];
+  for (const venueId of venues) {
+    const adapter = VENUE_ADAPTERS[venueId];
+    if (!adapter) continue;
+    try {
+      const markets = await adapter.fetchMarkets();
+      for (const market of markets) {
+        marks.push({ venue: venueId, pair: market.symbol, markPrice: market.markPrice ?? null, ageMs: marketAgeMs(venueId) });
+      }
+    } catch {
+      // A failed fetch leaves no mark entry, so affected positions are reported unpriced.
+    }
+  }
+  return marks;
+}
+
+// Spot reference for non-USDC balances only. Labelled spot_reference in the response.
+async function collectSpotReferenceForBalances(account: { balances: Record<string, number> }) {
+  const assets = Object.keys(account.balances).filter((asset) => asset !== "USDC" && Number(account.balances[asset]) !== 0);
+  const reference: Record<string, number> = {};
+  if (assets.length === 0) return reference;
+  try {
+    const result = await getReferenceProvider().fetchPrices(assets as Parameters<ReturnType<typeof getReferenceProvider>["fetchPrices"]>[0]);
+    for (const price of result.data) {
+      reference[price.asset] = price.price;
+    }
+  } catch {
+    // No reference: non-USDC balances become a gap and the valuation is incomplete.
+  }
+  return reference;
+}
 app.post("/api/tester/faucet", requireTester, async (_req, res) => {
   const userId = String(res.locals.testerId);
  const account = await getTesterAccount(userId);
@@ -2906,11 +2948,8 @@ app.post("/api/risk-assessment", requireTester, async (req, res) => {
     return [{ venue: assessment.venue, totalCashflow: Number(estimate.totalCashflow), estimate }];
   }).filter((entry) => Number.isFinite(entry.totalCashflow));
 
-  // A cost comparison is meaningful only across the same market environment.
-  // This MVP intentionally uses Hyperliquid testnet and dYdX mainnet; their
-  // prices/depth are not comparable for route selection. Keep each venue's
-  // standalone assessment, but refuse cross-network ranking until environments
-  // are aligned explicitly.
+  // Cross-venue comparison is allowed only when all active adapters
+// report the same market environment.
   const assessmentNetworks = [...new Set(assessments.map((assessment) => assessment.network))];
   const networkMismatch = assessmentNetworks.length > 1;
   if (networkMismatch) {

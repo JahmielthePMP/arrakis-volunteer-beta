@@ -1272,10 +1272,10 @@ const spreadPolyline = spreadHistory
   )
 }
 
-function Overview({ account, prices, onNavigate }) {
+function Overview({ account, prices, onNavigate, valuation = null }) {
   const solChange = prices.SOL?.change24h
   const positions = account.positions || []
-  const unrealized = positions.reduce((total, position) => total + positionPnl(position, prices), 0)
+  const unrealized = valuation?.status === 'complete' ? valuation.unrealizedPnl : null
   const margin = availableMargin(account)
 
   return (
@@ -1286,7 +1286,7 @@ function Overview({ account, prices, onNavigate }) {
       </section>
 
       <section className="stats-grid">
-        <StatCard label="TEST ACCOUNT EQUITY" value={usd(accountEquity(account, prices))} detail="Test token balances + unrealized PnL" />
+        <StatCard label="TEST ACCOUNT EQUITY" value={valuation?.status === 'complete' ? usd(valuation.equity) : 'Incomplete valuation'} detail={valuation?.status === 'complete' ? 'Server valuation · venue marks · spot reference for non-USDC balances' : (valuation?.incompleteReasons?.[0] ?? 'Server valuation unavailable')} />
         <StatCard label="AVAILABLE MARGIN" value={usd(Math.max(0, margin))} detail={`${usd(usedMargin(account))} used across open positions`} />
         <StatCard label="OPEN POSITIONS" value={String(positions.length)} detail={`${account.orders.filter((order) => order.status === 'OPEN').length} pending limit orders`} />
         <StatCard label="SOL 24H CHANGE" value={solChange == null ? '—' : `${Number(solChange) >= 0 ? '+' : ''}${money(solChange, 2)}%`} detail="Public spot reference" className={solChange == null ? '' : Number(solChange) >= 0 ? 'stat-positive' : 'stat-negative'} />
@@ -1302,7 +1302,7 @@ function Overview({ account, prices, onNavigate }) {
       <section className="panel sandbox-orders-panel">
         <div className="sandbox-section-heading"><div><div className="eyebrow">ACCOUNT SNAPSHOT</div><h2>Test balances</h2></div><button type="button" className="button button-secondary" onClick={() => onNavigate('portfolio')}>Open Portfolio</button></div>
         <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Asset</th><th>Available test balance</th><th>Reference price</th><th>Approx. value</th></tr></thead><tbody>{['USDC', 'ETH', 'SOL', 'BNB'].map((asset) => <tr key={asset}><td><span className="sandbox-asset-cell"><TokenIcon asset={asset} size={24} /><strong>{asset}</strong></span></td><td>{tokenAmount(account.balances[asset] || 0)}</td><td>{usd(prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0))}</td><td>{usd(Number(account.balances[asset] || 0) * Number(prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0)))}</td></tr>)}</tbody></table></div>
-        {positions.length > 0 && <p className="sandbox-footnote">Unrealized position PnL: <strong className={unrealized >= 0 ? 'positive' : 'negative'}>{unrealized >= 0 ? '+' : ''}{usd(unrealized)}</strong>. Open positions are managed under Portfolio or Trade.</p>}
+        {positions.length > 0 && <p className="sandbox-footnote">Unrealized position PnL: {unrealized == null ? <strong>Incomplete valuation</strong> : <strong className={unrealized >= 0 ? 'positive' : 'negative'}>{unrealized >= 0 ? '+' : ''}{usd(unrealized)}</strong>}. Open positions are managed under Portfolio or Trade.</p>}
       </section>
 
       <section className="panel quick-actions">
@@ -1380,17 +1380,17 @@ function useReferencePrices() {
 // then 'confirmed'; a failed refresh after that moves it to 'stale', and a failed
 // first load is 'unavailable'. Local fallback balances are never shown as confirmed.
 function useSandboxAccount() {
-  const [state, setState] = useState({ account: EMPTY_ACCOUNT(), status: 'loading', fetchedAt: null, error: '' })
+const [state, setState] = useState({ account: EMPTY_ACCOUNT(), valuation: null, status: 'loading', fetchedAt: null, error: '' })
   const requestSequenceRef = useRef(0)
   const appliedSequenceRef = useRef(0)
 
   // setAccount(object): a server snapshot returned by a mutation (confirmed).
-  // setAccount(fn): in-memory update only (used by the legacy simulation loop); status is unchanged.
+  // setAccount(fn): in-memory account update; status is unchanged.
   const setAccount = useCallback((next) => {
     if (typeof next === 'function') {
       setState((previous) => {
         const account = next(previous.account)
-        return account === previous.account ? previous : { ...previous, account }
+       return account === previous.account ? previous : { ...previous, account, valuation: null }
       })
       return
     }
@@ -1398,7 +1398,7 @@ function useSandboxAccount() {
     const sequence = ++requestSequenceRef.current
     if (sequence < appliedSequenceRef.current) return
     appliedSequenceRef.current = sequence
-    setState({ account: next, status: 'confirmed', fetchedAt: new Date().toISOString(), error: '' })
+   setState({ account: next, valuation: null, status: 'confirmed', fetchedAt: new Date().toISOString(), error: '' })
   }, [])
 
   useEffect(() => {
@@ -1414,7 +1414,7 @@ function useSandboxAccount() {
         if (cancelled || !payload.account) return
         if (issued < appliedSequenceRef.current) return
         appliedSequenceRef.current = issued
-        setState({ account: payload.account, status: 'confirmed', fetchedAt: new Date().toISOString(), error: '' })
+        setState({ account: payload.account, valuation: payload.valuation ?? null, status: 'confirmed', fetchedAt: new Date().toISOString(), error: '' })
       } catch (error) {
         if (cancelled) return
         const message = error instanceof Error ? error.message : 'Server account unavailable.'
@@ -1426,47 +1426,7 @@ function useSandboxAccount() {
     return () => { cancelled = true; window.clearInterval(timer) }
   }, [])
 
-  return [state.account, setAccount, { status: state.status, fetchedAt: state.fetchedAt, error: state.error }]
-}
-
-// Read-only export of the legacy browser record. Nothing is parsed, imported,
-// migrated, modified or deleted; the stored text is downloaded byte-for-byte.
-// Returns a status object so the UI can report what happened.
-function exportLegacySandboxRecord() {
-  let raw = null
-  try { raw = window.localStorage.getItem(SANDBOX_STORAGE_KEY) } catch (error) {
-    return { ok: false, message: `Browser storage is unavailable: ${error instanceof Error ? error.message : 'unknown error'}.` }
-  }
-  if (raw === null) {
-    return { ok: false, found: false, message: 'No legacy sandbox record exists in this browser. Nothing to export.' }
-  }
-  const bytes = new TextEncoder().encode(raw).length
-  const filename = `arrakis-legacy-sandbox-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
-  try {
-    const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = filename
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    // Revoke after the download has had a chance to start.
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-  } catch (error) {
-    return { ok: false, found: true, bytes, message: `Download failed: ${error instanceof Error ? error.message : 'unknown error'}.` }
-  }
-  return { ok: true, found: true, bytes, filename, message: `Download started: ${filename} (${bytes.toLocaleString()} bytes). Check your browser's downloads to confirm the file saved.` }
-}
-
-// Read-only status of the legacy key, used to show existence and size before export.
-function legacySandboxRecordStatus() {
-  try {
-    const raw = window.localStorage.getItem(SANDBOX_STORAGE_KEY)
-    if (raw === null) return { found: false, bytes: 0 }
-    return { found: true, bytes: new TextEncoder().encode(raw).length }
-  } catch {
-    return { found: false, bytes: 0, unavailable: true }
-  }
+  return [state.account, setAccount, { status: state.status, fetchedAt: state.fetchedAt, error: state.error, valuation: state.valuation ?? null }]
 }
 
 const usd = (value) => `$${money(value, 2)}`
@@ -1474,13 +1434,6 @@ const tokenAmount = (value) => money(value, Math.abs(Number(value)) < 1 ? 6 : 4)
 const nowIso = () => new Date().toISOString()
 const shortTime = (value) => value ? new Date(value).toLocaleString() : '—'
 const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-
-function positionPnl(position, prices) {
-  const mark = Number(prices[position.asset]?.price)
-  if (!Number.isFinite(mark) || mark <= 0) return 0
-  const delta = position.side === 'LONG' ? mark - Number(position.entryPrice) : Number(position.entryPrice) - mark
-  return delta * Number(position.quantity)
-}
 
 function usedMargin(account) {
   return account.positions.reduce((total, position) => total + Number(position.margin || 0), 0)
@@ -1493,16 +1446,6 @@ function orderReservedMargin(account) {
   }, 0)
 }
 
-function accountEquity(account, prices) {
-  const tokenValue = Object.entries(account.balances).reduce((total, [asset, amount]) => {
-    return total + Number(amount || 0) * Number(prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0))
-  }, 0)
-  const lockedPositionMargin = usedMargin(account)
-  const lockedOrderFunds = orderReservedMargin(account)
-  const unrealizedPnl = account.positions.reduce((total, position) => total + positionPnl(position, prices), 0)
-  return tokenValue + lockedPositionMargin + lockedOrderFunds + unrealizedPnl
-}
-
 // This sandbox uses isolated margin: position margin and limit-order reservations
 // are removed from free USDC and displayed separately as locked funds.
 function availableMargin(account) {
@@ -1513,14 +1456,27 @@ function makePosition({ id, asset, side, quantity, entryPrice, leverage, takePro
   return { id, asset, pair: `${asset}-PERP`, side, quantity, entryPrice, leverage, takeProfit: Number(takeProfit) || null, stopLoss: Number(stopLoss) || null, margin, createdAt }
 }
 
-function AccountBalanceStrip({ account, prices, onClaimFunds, confirmed = true }) {
+function AccountBalanceStrip({ account, prices, onClaimFunds, confirmed = true, valuation = null }) {
   const hide = (value) => (confirmed ? value : '—')
+  // Authoritative equity is the server valuation only. The browser never
+  // substitutes its spot-derived estimate; an incomplete valuation is said so.
+  const equityText = !confirmed
+    ? '—'
+    : valuation?.status === 'complete'
+      ? usd(valuation.equity)
+      : 'Incomplete valuation'
+  const equityDetail = valuation?.status === 'complete'
+    ? 'Server valuation · marks from venue data · spot reference for non-USDC balances'
+    : valuation?.incompleteReasons?.length
+      ? valuation.incompleteReasons[0]
+      : 'Server valuation unavailable'
   return (
     <>
       <div className="sandbox-account-strip">
         <div className="sandbox-equity">
           <span className="sandbox-label">SANDBOX EQUITY · SERVER ACCOUNT</span>
-          <strong>{hide(usd(accountEquity(account, prices)))}</strong>
+          <strong>{equityText}</strong>
+          <span className="muted tiny" title={equityDetail}>{equityDetail}</span>
         </div>
         <div className="sandbox-balance-items">
           {['USDC', 'ETH', 'SOL', 'BNB'].map((asset) => (
@@ -1534,64 +1490,7 @@ function AccountBalanceStrip({ account, prices, onClaimFunds, confirmed = true }
           + Get test funds
         </button>
       </div>
-      {/* Separate, fixed-height row: export status and feedback never resize the strip above. */}
-      <LegacyExportControl />
     </>
-  )
-}
-
-// Shows whether the legacy browser record exists and its size, and reports the
-// outcome of an export. The stored data is never modified. Its row has a reserved
-// height and wraps text, so status and feedback cannot shift surrounding layout.
-function LegacyExportControl() {
-  const [status, setStatus] = useState(() => legacySandboxRecordStatus())
-  const [notice, setNotice] = useState('')
-
-  function handleExport() {
-    const result = exportLegacySandboxRecord()
-    setNotice(result.message)
-    setStatus(legacySandboxRecordStatus())
-  }
-
-  const summary = status.unavailable
-    ? 'Browser storage unavailable'
-    : status.found
-      ? `Legacy record present · ${status.bytes.toLocaleString()} bytes`
-      : 'No legacy record in this browser'
-
-  return (
-    <div
-      className="legacy-export-control"
-      style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), max-content))',
-        alignItems: 'center',
-        gap: '8px 12px',
-        minHeight: '44px',
-        padding: '6px 0',
-        boxSizing: 'border-box',
-        width: '100%',
-      }}
-    >
-      <span className="muted tiny" style={{ overflowWrap: 'anywhere' }}>{summary}</span>
-      <button
-        type="button"
-        className="sandbox-faucet-button"
-        onClick={handleExport}
-        disabled={!status.found}
-        title="Download the untouched legacy browser record. Nothing is imported, modified or deleted."
-        style={{ justifySelf: 'start' }}
-      >
-        Export legacy record
-      </button>
-      <span
-        role="status"
-        className="muted tiny"
-        style={{ gridColumn: '1 / -1', minHeight: '1.4em', overflowWrap: 'anywhere' }}
-      >
-        {notice}
-      </span>
-    </div>
   )
 }
 
@@ -1647,7 +1546,7 @@ function OrderBookPanel({ asset }) {
   )
 }
 
-function TradePage({ account, setAccount, prices, priceStatus }) {
+function TradePage({ account, setAccount, prices, priceStatus, valuation = null }) {
   const [asset, setAsset] = useState('SOL')
   const [side, setSide] = useState('LONG')
   const [orderType, setOrderType] = useState('MARKET')
@@ -1768,7 +1667,6 @@ function TradePage({ account, setAccount, prices, priceStatus }) {
   const openOrders = account.orders.filter((order) => order.status === 'OPEN')
   const positions = account.positions
   const recentFills = account.fills.slice(0, 5)
-  const markToMarket = (position) => positionPnl(position, prices)
 
   return (
     <div className="page-stack sandbox-page">
@@ -1806,7 +1704,7 @@ function TradePage({ account, setAccount, prices, priceStatus }) {
       </div>
 
       <section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">POSITION MANAGEMENT</div><h2>Open positions <span className="sandbox-count">{positions.length}</span></h2></div></div>
-        {positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Mark</th><th>Leverage</th><th>Margin</th><th>Unrealized PnL</th><th>TP / SL</th><th /></tr></thead><tbody>{positions.map((position) => { const mark = Number(prices[position.asset]?.price || position.entryPrice); const pnl = markToMarket(position); return <tr key={position.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={position.asset} size={22} />{position.asset}-PERP</span></td><td className={position.side === 'LONG' ? 'positive' : 'negative'}>{position.side}</td><td>{tokenAmount(position.quantity)} {position.asset}</td><td>{usd(position.entryPrice)}</td><td>{usd(mark)}</td><td>{position.leverage}x</td><td>{usd(position.margin)}</td><td className={pnl >= 0 ? 'positive' : 'negative'}>{pnl >= 0 ? '+' : ''}{usd(pnl)}</td><td>{position.protectiveStatus === 'TRIGGERED_PENDING_CLOSE' ? <span className="sandbox-filled-tag">{position.protectiveTriggerKind === 'STOP_LOSS' ? 'Stop-loss triggered · closing' : 'Take-profit triggered · closing'}</span> : <>{position.takeProfit ? usd(position.takeProfit) : '—'} / {position.stopLoss ? usd(position.stopLoss) : '—'}</>}</td><td><button type="button" className="sandbox-cancel-button" onClick={() => closePosition(position)}>Close</button></td></tr>})}</tbody></table></div> : <div className="sandbox-empty-state"><strong>No open positions</strong><p>Choose ETH, SOL or BNB above and open a test long or short. Positions and PnL will appear here.</p></div>}
+        {positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Mark</th><th>Leverage</th><th>Margin</th><th>Unrealized PnL</th><th>TP / SL</th><th /></tr></thead><tbody>{positions.map((position) => { const serverPosition = valuation?.positions?.find((entry) => entry.id === position.id); const priced = serverPosition?.status === 'priced'; const pnl = priced ? serverPosition.unrealizedPnl : null; return <tr key={position.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={position.asset} size={22} />{position.asset}-PERP</span></td><td className={position.side === 'LONG' ? 'positive' : 'negative'}>{position.side}</td><td>{tokenAmount(position.quantity)} {position.asset}</td><td>{usd(position.entryPrice)}</td><td>{priced ? usd(serverPosition.markPrice) : 'Mark unavailable'}</td><td>{position.leverage}x</td><td>{usd(position.margin)}</td><td className={priced ? (pnl >= 0 ? 'positive' : 'negative') : 'muted'}>{priced ? `${pnl >= 0 ? '+' : ''}${usd(pnl)}` : (serverPosition?.reason ?? 'Unpriced')}</td><td>{position.protectiveStatus === 'TRIGGERED_PENDING_CLOSE' ? <span className="sandbox-filled-tag">{position.protectiveTriggerKind === 'STOP_LOSS' ? 'Stop-loss triggered · closing' : 'Take-profit triggered · closing'}</span> : <>{position.takeProfit ? usd(position.takeProfit) : '—'} / {position.stopLoss ? usd(position.stopLoss) : '—'}</>}</td><td><button type="button" className="sandbox-cancel-button" onClick={() => closePosition(position)}>Close</button></td></tr>})}</tbody></table></div> : <div className="sandbox-empty-state"><strong>No open positions</strong><p>Choose ETH, SOL or BNB above and open a test long or short. Positions and PnL will appear here.</p></div>}
       </section>
 
       <section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">ORDER MANAGEMENT</div><h2>Open orders <span className="sandbox-count">{openOrders.length}</span></h2></div></div>{openOrders.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Direction</th><th>Size</th><th>Limit</th><th>Leverage</th><th>Reserved margin</th><th /></tr></thead><tbody>{openOrders.map((order) => <tr key={order.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={order.asset} size={22} />{order.asset}-PERP</span></td><td>{order.side}</td><td>{tokenAmount(order.quantity)} {order.asset}</td><td>{usd(order.limitPrice)}</td><td>{order.leverage}x</td><td>{usd(Number(order.reservedMargin || 0) + Number(order.reservedFee || 0))}</td><td><button type="button" className="sandbox-cancel-button" onClick={() => cancelOrder(order)}>Cancel</button></td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state"><strong>No open orders</strong><p>Non-marketable limit orders will stay here until the reference price reaches your limit or you cancel.</p></div>}</section>
@@ -1992,7 +1890,7 @@ function AssistantConsole({ account, prices, priceStatus, data, accountConfirmed
   )
 }
 
-function FoundationPage({ page, data, account, setAccount, prices, onNavigate, accountConfirmed = false }) {
+function FoundationPage({ page, data, account, setAccount, prices, onNavigate, accountConfirmed = false, valuation = null }) {
   const [swapFrom, setSwapFrom] = useState('USDC')
   const [swapTo, setSwapTo] = useState('SOL')
   const [swapAmount, setSwapAmount] = useState('100')
@@ -2004,7 +1902,7 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate, a
     intelligence: { eyebrow: 'MARKET CONTEXT', title: 'Intelligence', description: 'Reference metrics from connected ARRAKIS market adapters.' },
   }
   const config = configs[page] || configs.overview
-  const equity = accountEquity(account, prices)
+  const equity = valuation?.status === 'complete' ? valuation.equity : null
   const assets = ['USDC', 'ETH', 'SOL', 'BNB']
   const pending = account.orders.filter((order) => order.status === 'OPEN')
 
@@ -2041,7 +1939,7 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate, a
   }
 
   if (page === 'portfolio') {
-    return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>Portfolio<span className="accent-period">.</span></h1><p className="muted">{config.description}</p></div><span className="tag">SANDBOX ACCOUNT</span></section><div className="sandbox-portfolio-summary"><article className="panel"><span className="sandbox-label">TOTAL TEST EQUITY</span><strong>{usd(equity)}</strong><span className="sandbox-footnote">Marked using current reference prices</span></article><article className="panel"><span className="sandbox-label">OPEN ORDERS</span><strong>{pending.length}</strong><span className="sandbox-footnote">Reserved balances are excluded from available balances</span></article><article className="panel"><span className="sandbox-label">COMPLETED EVENTS</span><strong>{account.fills.length}</strong><span className="sandbox-footnote">Stored in your tester account</span></article></div><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">PERPETUAL EXPOSURE</div><h2>Open positions</h2></div><button type="button" className="button button-secondary" onClick={() => onNavigate('trade')}>Manage trades</button></div>{account.positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Direction</th><th>Size</th><th>Entry</th><th>Mark</th><th>Margin</th><th>uPnL</th></tr></thead><tbody>{account.positions.map((position) => { const mark = Number(prices[position.asset]?.price || position.entryPrice); const pnl = positionPnl(position, prices); return <tr key={position.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={position.asset} size={22} />{position.asset}-PERP</span></td><td className={position.side === 'LONG' ? 'positive' : 'negative'}>{position.side}</td><td>{tokenAmount(position.quantity)} {position.asset}</td><td>{usd(position.entryPrice)}</td><td>{usd(mark)}</td><td>{usd(position.margin)}</td><td className={pnl >= 0 ? 'positive' : 'negative'}>{pnl >= 0 ? '+' : ''}{usd(pnl)}</td></tr>})}</tbody></table></div> : <div className="sandbox-empty-state">No open positions in this test account.</div>}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">ASSET BREAKDOWN</div><h2>Balances</h2></div></div><div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Asset</th><th>Available balance</th><th>Reference price</th><th>Value (USDC)</th></tr></thead><tbody>{assets.map((asset) => <tr key={asset}><td><span className="sandbox-asset-cell"><TokenIcon asset={asset} size={24} /><strong>{asset}</strong></span></td><td>{tokenAmount(account.balances[asset] || 0)}</td><td>{usd(prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0))}</td><td>{usd((account.balances[asset] || 0) * (prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0)))}</td></tr>)}</tbody></table></div></section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">PENDING</div><h2>Open orders</h2></div><button type="button" className="button button-secondary" onClick={() => onNavigate('trade')}>Go to Trade</button></div>{pending.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Amount</th><th>Limit</th><th>Status</th></tr></thead><tbody>{pending.map((order) => <tr key={order.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={order.asset} size={22} />{order.asset}-PERP</span></td><td>{order.side}</td><td>{tokenAmount(order.quantity)} {order.asset}</td><td>{usd(order.limitPrice)}</td><td><span className="sandbox-filled-tag">{order.status}</span></td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state">No open orders. Place a limit order from the Trade workspace.</div>}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">HISTORY</div><h2>Latest activity</h2></div></div>{account.fills.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Event</th><th>Quantity</th><th>Price</th><th>Fee</th></tr></thead><tbody>{account.fills.slice(0, 20).map((fill) => <tr key={fill.id}><td>{shortTime(fill.createdAt)}</td><td>{fill.side || fill.event} · {fill.pair || fill.asset}</td><td>{fill.quantity ? `${tokenAmount(fill.quantity)} ${fill.asset}` : '—'}</td><td>{fill.price ? usd(fill.price) : '—'}</td><td>{fill.fee != null ? usd(fill.fee) : '—'}</td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state">No completed activity yet.</div>}</section></div>
+    return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>Portfolio<span className="accent-period">.</span></h1><p className="muted">{config.description}</p></div><span className="tag">SANDBOX ACCOUNT</span></section><div className="sandbox-portfolio-summary"><article className="panel"><span className="sandbox-label">TOTAL TEST EQUITY</span><strong>{equity == null ? 'Incomplete valuation' : usd(equity)}</strong><span className="sandbox-footnote">{equity == null ? (valuation?.incompleteReasons?.[0] ?? 'Server valuation unavailable') : 'Server valuation · venue marks · spot reference for non-USDC balances'}</span></article><article className="panel"><span className="sandbox-label">OPEN ORDERS</span><strong>{pending.length}</strong><span className="sandbox-footnote">Reserved balances are excluded from available balances</span></article><article className="panel"><span className="sandbox-label">COMPLETED EVENTS</span><strong>{account.fills.length}</strong><span className="sandbox-footnote">Stored in your tester account</span></article></div><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">PERPETUAL EXPOSURE</div><h2>Open positions</h2></div><button type="button" className="button button-secondary" onClick={() => onNavigate('trade')}>Manage trades</button></div>{account.positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Direction</th><th>Size</th><th>Entry</th><th>Mark</th><th>Margin</th><th>uPnL</th></tr></thead><tbody>{account.positions.map((position) => { const serverPosition = valuation?.positions?.find((entry) => entry.id === position.id); const priced = serverPosition?.status === 'priced'; const pnl = priced ? serverPosition.unrealizedPnl : null; return <tr key={position.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={position.asset} size={22} />{position.asset}-PERP</span></td><td className={position.side === 'LONG' ? 'positive' : 'negative'}>{position.side}</td><td>{tokenAmount(position.quantity)} {position.asset}</td><td>{usd(position.entryPrice)}</td><td>{priced ? usd(serverPosition.markPrice) : 'Mark unavailable'}</td><td>{usd(position.margin)}</td><td className={priced ? (pnl >= 0 ? 'positive' : 'negative') : 'muted'}>{priced ? `${pnl >= 0 ? '+' : ''}${usd(pnl)}` : (serverPosition?.reason ?? 'Unpriced')}</td></tr>})}</tbody></table></div> : <div className="sandbox-empty-state">No open positions in this test account.</div>}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">ASSET BREAKDOWN</div><h2>Balances</h2></div></div><div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Asset</th><th>Available balance</th><th>Reference price</th><th>Value (USDC)</th></tr></thead><tbody>{assets.map((asset) => <tr key={asset}><td><span className="sandbox-asset-cell"><TokenIcon asset={asset} size={24} /><strong>{asset}</strong></span></td><td>{tokenAmount(account.balances[asset] || 0)}</td><td>{usd(prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0))}</td><td>{usd((account.balances[asset] || 0) * (prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0)))}</td></tr>)}</tbody></table></div></section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">PENDING</div><h2>Open orders</h2></div><button type="button" className="button button-secondary" onClick={() => onNavigate('trade')}>Go to Trade</button></div>{pending.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Amount</th><th>Limit</th><th>Status</th></tr></thead><tbody>{pending.map((order) => <tr key={order.id}><td><span className="sandbox-asset-cell"><TokenIcon asset={order.asset} size={22} />{order.asset}-PERP</span></td><td>{order.side}</td><td>{tokenAmount(order.quantity)} {order.asset}</td><td>{usd(order.limitPrice)}</td><td><span className="sandbox-filled-tag">{order.status}</span></td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state">No open orders. Place a limit order from the Trade workspace.</div>}</section><section className="panel sandbox-orders-panel"><div className="sandbox-section-heading"><div><div className="eyebrow">HISTORY</div><h2>Latest activity</h2></div></div>{account.fills.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Event</th><th>Quantity</th><th>Price</th><th>Fee</th></tr></thead><tbody>{account.fills.slice(0, 20).map((fill) => <tr key={fill.id}><td>{shortTime(fill.createdAt)}</td><td>{fill.side || fill.event} · {fill.pair || fill.asset}</td><td>{fill.quantity ? `${tokenAmount(fill.quantity)} ${fill.asset}` : '—'}</td><td>{fill.price ? usd(fill.price) : '—'}</td><td>{fill.fee != null ? usd(fill.fee) : '—'}</td></tr>)}</tbody></table></div> : <div className="sandbox-empty-state">No completed activity yet.</div>}</section></div>
   }
 
   if (page === 'intelligence') {
@@ -2070,52 +1968,6 @@ function App() {
     : accountMeta.status === 'stale' ? `Stale · last server update ${shortTime(accountMeta.fetchedAt)}. Figures may be out of date.`
     : 'Server account unavailable. Balances are hidden until the server responds.'
 
-  useEffect(() => {
-    setAccount((previous) => {
-      let changed = false
-      const balances = { ...previous.balances }
-      const orders = previous.orders.map((order) => ({ ...order }))
-      const positions = [...(previous.positions || [])]
-      const fills = [...previous.fills]
-
-      for (let index = 0; index < orders.length; index += 1) {
-        const order = orders[index]
-        if (order.venue || order.status !== 'OPEN') continue
-        const mark = Number(prices[order.asset]?.price)
-        if (!Number.isFinite(mark) || mark <= 0) continue
-        const shouldFill = order.side === 'LONG' ? mark <= Number(order.limitPrice) : mark >= Number(order.limitPrice)
-        if (!shouldFill) continue
-        const executionPrice = Number(order.limitPrice)
-        const notional = Number(order.quantity) * executionPrice
-        const fee = notional * SANDBOX_FEE_RATE
-        const margin = notional / Number(order.leverage || 1)
-        const createdAt = nowIso()
-        positions.unshift(makePosition({ id: newId(), asset: order.asset, side: order.side, quantity: order.quantity, entryPrice: executionPrice, leverage: order.leverage, takeProfit: order.takeProfit, stopLoss: order.stopLoss, margin, createdAt }))
-        orders[index] = { ...order, status: 'FILLED', filledAt: createdAt, filledPrice: executionPrice }
-        fills.unshift({ id: newId(), asset: order.asset, pair: `${order.asset}-PERP`, side: `OPEN ${order.side}`, type: 'LIMIT', quantity: order.quantity, price: executionPrice, notional, fee, createdAt, status: 'FILLED', leverage: order.leverage })
-        changed = true
-      }
-
-      const survivors = []
-      for (const position of positions) {
-        if (position.venue) { survivors.push(position); continue }
-        const mark = Number(prices[position.asset]?.price)
-        if (!Number.isFinite(mark) || mark <= 0) { survivors.push(position); continue }
-        const pnl = position.side === 'LONG' ? (mark - Number(position.entryPrice)) * Number(position.quantity) : (Number(position.entryPrice) - mark) * Number(position.quantity)
-        const hitTP = position.takeProfit != null && (position.side === 'LONG' ? mark >= Number(position.takeProfit) : mark <= Number(position.takeProfit))
-        const hitSL = position.stopLoss != null && (position.side === 'LONG' ? mark <= Number(position.stopLoss) : mark >= Number(position.stopLoss))
-        const liquidated = pnl <= -Number(position.margin || 0) * 0.95
-        if (!hitTP && !hitSL && !liquidated) { survivors.push(position); continue }
-        const reason = liquidated ? 'SIMULATED LIQUIDATION' : hitTP ? 'TAKE PROFIT' : 'STOP LOSS'
-        const realized = Math.max(-Number(position.margin || 0), pnl)
-        const closeFee = mark * Number(position.quantity) * SANDBOX_FEE_RATE
-        balances.USDC = Math.max(0, Number(balances.USDC || 0) + Number(position.margin || 0) + realized - closeFee)
-        fills.unshift({ id: newId(), asset: position.asset, pair: `${position.asset}-PERP`, side: reason, type: 'AUTO CLOSE', quantity: position.quantity, price: mark, notional: mark * position.quantity, fee: closeFee, pnl: realized, createdAt: nowIso(), status: 'CLOSED', leverage: position.leverage })
-        changed = true
-      }
-      return changed ? { ...previous, balances, orders, positions: survivors, fills: fills.slice(0, 200) } : previous
-    })
-  }, [prices, setAccount])
 
   function navigate(page) {
     setActivePage(page)
@@ -2160,11 +2012,11 @@ function App() {
 
         <main className="page-content">
           {accountBanner && <p className="sandbox-notice error" role="status">{accountBanner}</p>}
-          <AccountBalanceStrip account={account} prices={prices} onClaimFunds={claimTestFunds} confirmed={accountConfirmed} />
-          {activePage === 'overview' && (accountConfirmed ? <Overview account={account} prices={prices} onNavigate={navigate} /> : <section className="panel"><p className="muted">Overview needs a confirmed server account. {accountBanner}</p></section>)}
-          {activePage === 'trade' && (accountConfirmed ? <TradePage account={account} setAccount={setAccount} prices={prices} priceStatus={priceStatus} /> : <section className="panel"><p className="muted">Trading is paused until the server account is confirmed. {accountBanner}</p></section>)}
-          {['swap', 'portfolio'].includes(activePage) && (accountConfirmed ? <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} /> : <section className="panel"><p className="muted">This page needs a confirmed server account. {accountBanner}</p></section>)}
-          {activePage === 'intelligence' && <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} accountConfirmed={accountConfirmed} />}
+          <AccountBalanceStrip account={account} prices={prices} onClaimFunds={claimTestFunds} confirmed={accountConfirmed} valuation={accountMeta.valuation} />
+          {activePage === 'overview' && (accountConfirmed ? <Overview account={account} prices={prices} onNavigate={navigate} valuation={accountMeta.valuation} /> : <section className="panel"><p className="muted">Overview needs a confirmed server account. {accountBanner}</p></section>)}
+          {activePage === 'trade' && (accountConfirmed ? <TradePage account={account} setAccount={setAccount} prices={prices} priceStatus={priceStatus} valuation={accountMeta.valuation} /> : <section className="panel"><p className="muted">Trading is paused until the server account is confirmed. {accountBanner}</p></section>)}
+          {['swap', 'portfolio'].includes(activePage) && (accountConfirmed ? <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} valuation={accountMeta.valuation} /> : <section className="panel"><p className="muted">This page needs a confirmed server account. {accountBanner}</p></section>)}
+          {activePage === 'intelligence' && <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} accountConfirmed={accountConfirmed} valuation={accountMeta.valuation} />}
         </main>
 
         <footer className="app-footer"><span>ARRAKIS <span className="muted">· Built for clarity.</span></span><span className="muted">ARRAKIS server sandbox · Simulated balances · No on-chain orders</span></footer>
