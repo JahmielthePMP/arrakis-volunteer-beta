@@ -67,6 +67,9 @@ export async function getPhoenixPerpsMarkets() {
     const mark = objectValue(markPayload);
     const markData = objectValue(mark.data);
     const markPriceObject = objectValue(mark.markPrice);
+    const leverageTiers = Array.isArray(row.leverageTiers) ? row.leverageTiers.map(objectValue) : [];
+    const tierLeverages = leverageTiers.map((tier) => numberOrNull(tier.maxLeverage)).filter((value): value is number => value !== null);
+    const maxLeverageFromTiers = tierLeverages.length ? Math.max(...tierLeverages) : null;
     return {
       venue: "phoenix",
       network: "mainnet",
@@ -83,7 +86,7 @@ export async function getPhoenixPerpsMarkets() {
       takerFeePercent: numberOrNull(row.takerFee, row.taker_fee),
       openInterest: numberOrNull(row.openInterest, row.open_interest),
       volume24h: numberOrNull(row.volume24h, row.volume_24h, row.volume),
-      maxLeverage: numberOrNull(row.maxLeverage, row.max_leverage),
+      maxLeverage: numberOrNull(row.maxLeverage, row.max_leverage) ?? maxLeverageFromTiers,
       baseLotsDecimals: numberOrNull(row.baseLotsDecimals, row.base_lots_decimals),
       tickSize: numberOrNull(row.tickSize, row.tick_size),
       status: String(row.marketStatus ?? row.status ?? "active"),
