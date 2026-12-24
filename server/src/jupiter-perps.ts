@@ -197,6 +197,7 @@ export async function buildJupiterPerpsOpenPosition(input: JupiterOpenPositionIn
     txMetadata: objectValue(payload.txMetadata),
     tpsl: Array.isArray(payload.tpsl) ? payload.tpsl : [],
     signingRequired: true,
+    walletSubmissionSupported: true,
     executionEnabled: false,
     note: "Unsigned mainnet transaction only. The connected wallet must explicitly sign and submit it.",
   };
@@ -250,6 +251,7 @@ export async function buildJupiterPerpsClosePosition(walletAddress: string, posi
     serializedTxBase64: payload.serializedTxBase64,
     txMetadata: objectValue(payload.txMetadata),
     signingRequired: true,
+    walletSubmissionSupported: true,
     executionEnabled: false,
     note: "Unsigned mainnet close transaction only. The connected wallet must explicitly sign and submit it.",
   };
