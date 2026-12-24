@@ -228,9 +228,19 @@ export async function getPhoenixTraderState(authority: string, traderPdaIndex = 
     throw new Error("Invalid Phoenix trader PDA index.");
   }
   const query = new URLSearchParams({ traderPdaIndex: String(traderPdaIndex) });
-  const payload = objectValue(await phoenixGet<unknown>(
-    `/v1/trader/state/${encodeURIComponent(authority)}?${query}`,
-  ));
+  const response = await fetch(`${PHOENIX_API}/v1/trader/state/${encodeURIComponent(authority)}?${query}`, {
+    headers: { accept: "application/json" },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (response.status === 404) {
+    return {
+      authority, traderPdaIndex, slot: null, slotIndex: null, version: null,
+      makerFeeOverrideMultiplier: null, takerFeeOverrideMultiplier: null,
+      subaccounts: [], hasTraderAccount: false, source: "Phoenix Trader State API",
+    };
+  }
+  if (!response.ok) throw new Error(`Phoenix Trader State API returned HTTP ${response.status}.`);
+  const payload = objectValue(await response.json().catch(() => ({})));
   const snapshot = objectValue(payload.snapshot);
   const subaccounts = Array.isArray(snapshot.subaccounts) ? snapshot.subaccounts.map((entry) => {
     const row = objectValue(entry);
