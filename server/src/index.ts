@@ -14,6 +14,8 @@ import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
 import { buildJupiterPerpsClosePosition, buildJupiterPerpsOpenPosition, getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
 import { buildPhoenixLimitOrderTransaction, buildPhoenixTraderRegistration, getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook, getPhoenixTraderState, getPhoenixTradeHistory } from "./phoenix-perps.js";
 import { getVelocityPerpsCandles, getVelocityPerpsMarkets, getVelocityPerpsOrderBook, getVelocityPerpsTrades } from "./velocity-perps.js";
+import { getPacificaAccountData, getPacificaCandles, getPacificaMarkets, getPacificaOrderBook, getPacificaRecentTrades } from "./pacifica-perps.js";
+import { preparePacificaAction, submitPacificaAction, type PacificaOperationType } from "./pacifica-signing.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
 import { createPerpHistoryRegistry, findHistoryConnector } from "./venue-connectors.js";
