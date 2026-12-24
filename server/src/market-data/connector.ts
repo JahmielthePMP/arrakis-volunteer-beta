@@ -5,7 +5,7 @@
 
 import type { FeedHealth, FeedIdentity, Observation } from "./observation.js";
 
-export type FeedName = "markets" | "mark" | "oracle" | "book" | "trades" | "funding" | "openInterest" | "candles";
+export type FeedName = "markets" | "mark" | "oracle" | "book" | "trades" | "funding" | "openInterest" | "volume24h" | "candles";
 
 export interface FeedCapabilities {
   /** Feeds this connector can provide by snapshot. */
