@@ -1801,6 +1801,7 @@ function PhoenixTraderPanel({ solanaWallet, refreshNonce = 0, onRefresh = () => 
   const orders = subaccounts.flatMap((account) => (account.orders || []).map((order) => ({ ...order, subaccountIndex: account.subaccountIndex })))
     .filter((order) => !["filled", "cancelled", "canceled", "closed", "expired", "rejected"].includes(String(order.status).toLowerCase()) && Number(order.sizeRemainingLots) > 0);
   const margin = subaccounts.find((account) => account.subaccountIndex === 0)?.margin || subaccounts[0]?.margin || null;
+  const collaterals = subaccounts.flatMap((account) => (account.spotCollaterals || []).map((collateral) => ({ ...collateral, subaccountIndex: account.subaccountIndex })));
 
   return (
     <section style={{ marginTop: 18 }}>
@@ -1810,6 +1811,14 @@ function PhoenixTraderPanel({ solanaWallet, refreshNonce = 0, onRefresh = () => 
       </div>
       {state?.hasTraderAccount ? (
         <>
+          {collaterals.length > 0 && <div style={{ margin: "12px 0" }}>
+            <div className="sandbox-section-heading"><div><div className="eyebrow">SPOT COLLATERAL</div><h4>Available collateral balances</h4></div></div>
+            <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Asset</th><th>Balance</th><th>Maximum counted</th><th>Subaccount</th></tr></thead>
+              <tbody>{collaterals.map((collateral, index) => <tr key={`${collateral.subaccountIndex}-${collateral.symbol}-${index}`}>
+                <td>{collateral.symbol}</td><td>{money(Number(collateral.balance) / (10 ** (collateral.decimals || 0)), collateral.decimals || 4)}</td>
+                <td>{collateral.maxBalance == null ? "—" : money(Number(collateral.maxBalance) / (10 ** (collateral.decimals || 0)), collateral.decimals || 4)}</td><td>{collateral.subaccountIndex ?? 0}</td>
+              </tr>)}</tbody></table></div>
+          </div>}
           {margin ? <div className="sandbox-stats-grid" style={{ margin: "12px 0" }}>
             <div><span className="muted tiny">Effective collateral</span><strong>{margin.effectiveCollateral == null ? "—" : usd(Number(margin.effectiveCollateral))}</strong></div>
             <div><span className="muted tiny">Portfolio value</span><strong>{margin.portfolioValue == null ? "—" : usd(Number(margin.portfolioValue))}</strong></div>
