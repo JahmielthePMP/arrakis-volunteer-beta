@@ -236,27 +236,60 @@ export async function getPhoenixTraderState(authority: string, traderPdaIndex = 
     return {
       authority, traderPdaIndex, slot: null, slotIndex: null, version: null,
       makerFeeOverrideMultiplier: null, takerFeeOverrideMultiplier: null,
-      subaccounts: [], hasTraderAccount: false, source: "Phoenix Trader State API",
+      capabilities: null, subaccounts: [], hasTraderAccount: false, source: "Phoenix Trader State API",
     };
   }
   if (!response.ok) throw new Error(`Phoenix Trader State API returned HTTP ${response.status}.`);
   const payload = objectValue(await response.json().catch(() => ({})));
   const snapshot = objectValue(payload.snapshot);
+  const capabilityRoot = objectValue(snapshot.capabilities);
+  const capabilityAccess = objectValue(capabilityRoot.capabilities);
+  const readCapability = (name: string) => {
+    const item = objectValue(capabilityAccess[name]);
+    return { immediate: item.immediate === true, viaColdActivation: item.viaColdActivation === true };
+  };
+  const capabilities = Object.keys(capabilityRoot).length ? {
+    state: typeof capabilityRoot.state === "string" ? capabilityRoot.state : null,
+    placeLimitOrder: readCapability("placeLimitOrder"),
+    placeMarketOrder: readCapability("placeMarketOrder"),
+    riskIncreasingTrade: readCapability("riskIncreasingTrade"),
+    riskReducingTrade: readCapability("riskReducingTrade"),
+    depositCollateral: readCapability("depositCollateral"),
+    withdrawCollateral: readCapability("withdrawCollateral"),
+  } : null;
+
   const subaccounts = Array.isArray(snapshot.subaccounts) ? snapshot.subaccounts.map((entry) => {
     const row = objectValue(entry);
     const margin = objectValue(row.margin);
-    const positions = Array.isArray(row.positions) ? row.positions.map(objectValue).map((position) => ({
-      symbol: typeof position.symbol === "string" ? position.symbol : "",
-      basePositionLots: typeof position.basePositionLots === "string" ? position.basePositionLots : "0",
-      entryPriceUsd: typeof position.entryPriceUsd === "string" ? position.entryPriceUsd : null,
-      virtualQuotePositionLots: typeof position.virtualQuotePositionLots === "string" ? position.virtualQuotePositionLots : null,
-      unsettledFundingQuoteLots: typeof position.unsettledFundingQuoteLots === "string" ? position.unsettledFundingQuoteLots : null,
-      accumulatedFundingQuoteLots: typeof position.accumulatedFundingQuoteLots === "string" ? position.accumulatedFundingQuoteLots : null,
-      takeProfitTriggers: Array.isArray(position.takeProfitTriggers) ? position.takeProfitTriggers : [],
-      stopLossTriggers: Array.isArray(position.stopLossTriggers) ? position.stopLossTriggers : [],
-      conditionalTakeProfitTriggers: Array.isArray(position.conditionalTakeProfitTriggers) ? position.conditionalTakeProfitTriggers : [],
-      conditionalStopLossTriggers: Array.isArray(position.conditionalStopLossTriggers) ? position.conditionalStopLossTriggers : [],
-    })) : [];
+    const marginPositions = objectValue(margin.positions);
+    const triggerGroups = Array.isArray(row.triggers) ? row.triggers.map(objectValue) : [];
+    const positions = Array.isArray(row.positions) ? row.positions.map(objectValue).map((position) => {
+      const symbol = typeof position.symbol === "string" ? position.symbol : "";
+      const triggerGroup = triggerGroups.find((item) => item.symbol === symbol) ?? {};
+      const positionRisk = objectValue(marginPositions[symbol]);
+      const pickArray = (primary: unknown, fallback: unknown) => Array.isArray(primary) ? primary : Array.isArray(fallback) ? fallback : [];
+      return {
+        symbol,
+        basePositionLots: typeof position.basePositionLots === "string" ? position.basePositionLots : "0",
+        entryPriceUsd: typeof position.entryPriceUsd === "string" ? position.entryPriceUsd : null,
+        virtualQuotePositionLots: typeof position.virtualQuotePositionLots === "string" ? position.virtualQuotePositionLots : null,
+        unsettledFundingQuoteLots: typeof position.unsettledFundingQuoteLots === "string" ? position.unsettledFundingQuoteLots : null,
+        accumulatedFundingQuoteLots: typeof position.accumulatedFundingQuoteLots === "string" ? position.accumulatedFundingQuoteLots : null,
+        takeProfitTriggers: pickArray(triggerGroup.takeProfitTriggers, position.takeProfitTriggers),
+        stopLossTriggers: pickArray(triggerGroup.stopLossTriggers, position.stopLossTriggers),
+        conditionalTakeProfitTriggers: pickArray(triggerGroup.conditionalTakeProfitTriggers, position.conditionalTakeProfitTriggers),
+        conditionalStopLossTriggers: pickArray(triggerGroup.conditionalStopLossTriggers, position.conditionalStopLossTriggers),
+        risk: {
+          positionValue: typeof positionRisk.positionValue === "string" ? positionRisk.positionValue : null,
+          positionInitialMargin: typeof positionRisk.positionInitialMargin === "string" ? positionRisk.positionInitialMargin : null,
+          initialMargin: typeof positionRisk.initialMargin === "string" ? positionRisk.initialMargin : null,
+          maintenanceMargin: typeof positionRisk.maintenanceMargin === "string" ? positionRisk.maintenanceMargin : null,
+          backstopMargin: typeof positionRisk.backstopMargin === "string" ? positionRisk.backstopMargin : null,
+          limitOrderMargin: typeof positionRisk.limitOrderMargin === "string" ? positionRisk.limitOrderMargin : null,
+          liquidationPrice: typeof positionRisk.liquidationPrice === "string" ? positionRisk.liquidationPrice : null,
+        },
+      };
+    }) : [];
     const orders = Array.isArray(row.orders) ? row.orders.flatMap((group) => {
       const orderGroup = objectValue(group);
       const symbol = typeof orderGroup.symbol === "string" ? orderGroup.symbol : "";
@@ -264,7 +297,7 @@ export async function getPhoenixTraderState(authority: string, traderPdaIndex = 
         const order = objectValue(item);
         return {
           symbol,
-          orderSequenceNumber: typeof order.orderSequenceNumber === "string" ? order.orderSequenceNumber : "",
+          orderSequenceNumber: typeof order.orderSequenceNumber === "string" ? order.orderSequenceNumber : String(order.orderSequenceNumber ?? ""),
           side: typeof order.side === "string" ? order.side : "unknown",
           orderType: typeof order.orderType === "string" ? order.orderType : "unknown",
           priceUsd: typeof order.priceUsd === "string" ? order.priceUsd : null,
@@ -277,32 +310,46 @@ export async function getPhoenixTraderState(authority: string, traderPdaIndex = 
         };
       });
     }) : [];
+    const marginData = Object.keys(margin).length ? {
+      effectiveCollateral: typeof margin.effectiveCollateral === "string" ? margin.effectiveCollateral : null,
+      effectiveCollateralForWithdrawals: typeof margin.effectiveCollateralForWithdrawals === "string" ? margin.effectiveCollateralForWithdrawals : null,
+      withdrawableQuoteCollateral: typeof margin.withdrawableQuoteCollateral === "string" ? margin.withdrawableQuoteCollateral : null,
+      lockedDepositRemaining: typeof margin.lockedDepositRemaining === "string" ? margin.lockedDepositRemaining : null,
+      unrealizedPnl: typeof margin.unrealizedPnl === "string" ? margin.unrealizedPnl : null,
+      discountedUnrealizedPnl: typeof margin.discountedUnrealizedPnl === "string" ? margin.discountedUnrealizedPnl : null,
+      unsettledFundingOwed: typeof margin.unsettledFundingOwed === "string" ? margin.unsettledFundingOwed : null,
+      accumulatedFunding: typeof margin.accumulatedFunding === "string" ? margin.accumulatedFunding : null,
+      portfolioValue: typeof margin.portfolioValue === "string" ? margin.portfolioValue : null,
+      maintenanceMargin: typeof margin.maintenanceMargin === "string" ? margin.maintenanceMargin : null,
+      cancelMargin: typeof margin.cancelMargin === "string" ? margin.cancelMargin : null,
+      initialMargin: typeof margin.initialMargin === "string" ? margin.initialMargin : null,
+      initialMarginForWithdrawals: typeof margin.initialMarginForWithdrawals === "string" ? margin.initialMarginForWithdrawals : null,
+      riskState: typeof margin.riskState === "string" ? margin.riskState : null,
+      riskTier: typeof margin.riskTier === "string" ? margin.riskTier : null,
+    } : null;
     return {
       subaccountIndex: numberOrNull(row.subaccountIndex),
-      sequence: typeof row.sequence === "string" ? row.sequence : null,
+      sequence: numberOrNull(row.sequence),
       collateral: typeof row.collateral === "string" ? row.collateral : "0",
       marginError: typeof row.marginError === "string" ? row.marginError : null,
-      margin: Object.keys(margin).length ? {
-        effectiveCollateral: typeof margin.effectiveCollateral === "string" ? margin.effectiveCollateral : null,
-        withdrawableQuoteCollateral: typeof margin.withdrawableQuoteCollateral === "string" ? margin.withdrawableQuoteCollateral : null,
-        unrealizedPnl: typeof margin.unrealizedPnl === "string" ? margin.unrealizedPnl : null,
-        discountedUnrealizedPnl: typeof margin.discountedUnrealizedPnl === "string" ? margin.discountedUnrealizedPnl : null,
-        unsettledFundingOwed: typeof margin.unsettledFundingOwed === "string" ? margin.unsettledFundingOwed : null,
-        accumulatedFunding: typeof margin.accumulatedFunding === "string" ? margin.accumulatedFunding : null,
-        portfolioValue: typeof margin.portfolioValue === "string" ? margin.portfolioValue : null,
-        maintenanceMargin: typeof margin.maintenanceMargin === "string" ? margin.maintenanceMargin : null,
-        initialMargin: typeof margin.initialMargin === "string" ? margin.initialMargin : null,
-        riskState: typeof margin.riskState === "string" ? margin.riskState : null,
-        riskTier: typeof margin.riskTier === "string" ? margin.riskTier : null,
-      } : null,
+      margin: marginData,
       positions,
       orders,
+      triggers: triggerGroups.map((group) => ({
+        symbol: typeof group.symbol === "string" ? group.symbol : "",
+        takeProfitTriggers: Array.isArray(group.takeProfitTriggers) ? group.takeProfitTriggers : [],
+        stopLossTriggers: Array.isArray(group.stopLossTriggers) ? group.stopLossTriggers : [],
+        conditionalTakeProfitTriggers: Array.isArray(group.conditionalTakeProfitTriggers) ? group.conditionalTakeProfitTriggers : [],
+        conditionalStopLossTriggers: Array.isArray(group.conditionalStopLossTriggers) ? group.conditionalStopLossTriggers : [],
+      })),
       spotCollaterals: Array.isArray(row.spotCollaterals) ? row.spotCollaterals.map((item) => {
         const collateral = objectValue(item);
         return {
+          assetIndex: numberOrNull(collateral.assetIndex),
           symbol: typeof collateral.symbol === "string" ? collateral.symbol : "",
           balance: typeof collateral.balance === "string" ? collateral.balance : "0",
           decimals: numberOrNull(collateral.decimals),
+          maxBalance: typeof collateral.maxBalance === "string" ? collateral.maxBalance : null,
         };
       }) : [],
     };
@@ -315,12 +362,12 @@ export async function getPhoenixTraderState(authority: string, traderPdaIndex = 
     version: numberOrNull(snapshot.version),
     makerFeeOverrideMultiplier: numberOrNull(snapshot.makerFeeOverrideMultiplier),
     takerFeeOverrideMultiplier: numberOrNull(snapshot.takerFeeOverrideMultiplier),
+    capabilities,
     subaccounts,
     hasTraderAccount: subaccounts.length > 0,
     source: "Phoenix Trader State API",
   };
 }
-
 
 export async function getPhoenixTradeHistory(
   authority: string,
