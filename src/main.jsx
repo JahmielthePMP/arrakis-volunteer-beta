@@ -3024,6 +3024,42 @@ function encodeSolanaBase58(bytes) {
   return "1".repeat(zeros) + encoded;
 }
 
+async function signPacificaAction(solanaWallet, type, data) {
+  const walletAddress = solanaWallet?.address || "";
+  const feature = solanaWallet?.wallet?.features?.["solana:signMessage"];
+  if (!walletAddress || !solanaWallet?.account || !feature?.signMessage) {
+    throw new Error("Connect a Wallet Standard wallet that supports Solana message signing.");
+  }
+  const preparedResponse = await apiFetch(`${API_BASE}/api/solana/pacifica/prepare`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ walletAddress, type, data }),
+  });
+  const prepared = await preparedResponse.json().catch(() => ({}));
+  if (!preparedResponse.ok) throw new Error(prepared.error || "Pacifica could not prepare the signing message.");
+  const binary = atob(prepared.messageBase64);
+  const message = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  const signedOutputs = await feature.signMessage({ account: solanaWallet.account, message });
+  const signed = Array.isArray(signedOutputs) ? signedOutputs[0] : signedOutputs;
+  if (!signed?.signature) throw new Error("The wallet did not return a Pacifica message signature.");
+  const signature = encodeSolanaBase58(signed.signature);
+  const submitResponse = await apiFetch(`${API_BASE}/api/solana/pacifica/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      walletAddress,
+      type,
+      data: prepared.data,
+      timestamp: prepared.timestamp,
+      expiryWindow: prepared.expiryWindow,
+      signature,
+    }),
+  });
+  const result = await submitResponse.json().catch(() => ({}));
+  if (!submitResponse.ok) throw new Error(result.error || "Pacifica rejected the signed action.");
+  return result;
+}
+
 function SolanaWalletControl({ onWalletChange = () => {} }) {
   const [wallet, setWallet] = useState(null);
   const [account, setAccount] = useState(null);
