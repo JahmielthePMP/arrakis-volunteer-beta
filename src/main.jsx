@@ -2080,12 +2080,12 @@ function JupiterPerpsWorkspace({ solanaWallet }) {
       </div>
       {walletAddress && positions.length > 0 ? (
         <div className="sandbox-table-wrap">
-          <table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Mark</th><th>Liquidation</th><th>Leverage</th><th>Net PnL</th></tr></thead>
+          <table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Mark</th><th>Liquidation</th><th>Leverage</th><th>Net PnL</th><th>Action</th></tr></thead>
             <tbody>{positions.map((position) => <tr key={position.positionPubkey || `${position.asset}-${position.side}`}>
               <td>{position.asset}-PERP</td><td className={position.side === "long" ? "positive" : "negative"}>{position.side}</td>
               <td>{position.sizeUsd == null ? "—" : usd(position.sizeUsd)}</td><td>{position.entryPriceUsd == null ? "—" : usd(position.entryPriceUsd)}</td>
               <td>{position.markPriceUsd == null ? "—" : usd(position.markPriceUsd)}</td><td>{position.liquidationPriceUsd == null ? "—" : usd(position.liquidationPriceUsd)}</td>
-              <td>{position.leverage == null ? "—" : `${money(position.leverage, 2)}x`}</td><td className={Number(position.pnlAfterFeesUsd) >= 0 ? "positive" : "negative"}>{position.pnlAfterFeesUsd == null ? "—" : usd(position.pnlAfterFeesUsd)}</td>
+              <td>{position.leverage == null ? "—" : `${money(position.leverage, 2)}x`}</td><td className={Number(position.pnlAfterFeesUsd) >= 0 ? "positive" : "negative"}>{position.pnlAfterFeesUsd == null ? "—" : usd(position.pnlAfterFeesUsd)}</td><td><JupiterPositionCloseControl solanaWallet={solanaWallet} position={position} onSubmitted={() => setRefreshNonce((value) => value + 1)} /></td>
             </tr>)}</tbody>
           </table>
         </div>
