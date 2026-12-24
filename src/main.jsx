@@ -1658,6 +1658,52 @@ function PhoenixPerpsWorkspace() {
   );
 }
 
+function VelocityPerpsWorkspace() {
+  const [markets, setMarkets] = useState([]);
+  const [status, setStatus] = useState("Loading Velocity markets…");
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      try {
+        const response = await apiFetch(`${API_BASE}/api/solana/velocity/markets`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Velocity market request failed.");
+        if (cancelled) return;
+        setMarkets(Array.isArray(payload.markets) ? payload.markets : []);
+        setStatus("Velocity · Solana mainnet · read-only");
+      } catch (error) {
+        if (!cancelled) setStatus(error instanceof Error ? error.message : "Velocity market data unavailable.");
+      }
+    }
+    load();
+    const timer = setInterval(load, 30000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, []);
+  return (
+    <section className="panel sandbox-orders-panel" style={{ marginBottom: 18 }}>
+      <div className="sandbox-section-heading">
+        <div><div className="eyebrow">SOLANA-NATIVE PERPETUALS</div><h2>Velocity</h2></div>
+        <span className="sandbox-muted-pill">{status}</span>
+      </div>
+      {markets.length ? (
+        <div className="sandbox-table-wrap">
+          <table className="sandbox-table"><thead><tr><th>Market</th><th>Oracle price</th><th>Funding</th><th>Open interest</th><th>24h volume</th><th>Status</th></tr></thead>
+            <tbody>{markets.map((market) => <tr key={market.symbol}>
+              <td><strong>{market.symbol}</strong></td>
+              <td>{market.oraclePrice == null ? "—" : usd(market.oraclePrice)} <span className="muted tiny">oracle</span></td>
+              <td>{market.fundingRate == null ? "—" : `${money(market.fundingRate * 100, 4)}%`}</td>
+              <td>{market.openInterest == null ? "—" : usd(market.openInterest)}</td>
+              <td>{market.volume24h == null ? "—" : usd(market.volume24h)}</td>
+              <td>{market.status}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      ) : <p className="muted small">{status}</p>}
+      <p className="sandbox-footnote">Velocity Data API supplies oracle price, funding, open interest and volume. Oracle is not presented as mark, and order-book/trading actions are not enabled in this adapter.</p>
+    </section>
+  );
+}
+
 function JupiterPerpsWorkspace({ walletAddress }) {
   const [markets, setMarkets] = useState([]);
   const [marketStatus, setMarketStatus] = useState("Loading Jupiter Perps markets…");
@@ -1877,6 +1923,7 @@ function TradePage({ account, setAccount, prices, priceStatus, valuation = null,
 
       <>
       <PhoenixPerpsWorkspace />
+      <VelocityPerpsWorkspace />
       <JupiterPerpsWorkspace walletAddress={solanaWalletAddress} />
       <div className="sandbox-market-search" style={{ marginBottom: 10 }}>
         <input type="search" value={marketSearch} onChange={(event) => setMarketSearch(event.target.value)} placeholder="Search BTC, ETH, SOL or BNB…" aria-label="Search perpetual markets" style={{ width: "100%", maxWidth: 420 }} />
