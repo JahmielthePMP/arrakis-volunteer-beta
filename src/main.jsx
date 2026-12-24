@@ -1558,6 +1558,103 @@ function OrderBookPanel({ asset }) {
   )
 }
 
+function PhoenixPerpsWorkspace() {
+  const [markets, setMarkets] = useState([]);
+  const [selectedSymbol, setSelectedSymbol] = useState("");
+  const [book, setBook] = useState(null);
+  const [marketStatus, setMarketStatus] = useState("Loading Phoenix markets…");
+  const [bookStatus, setBookStatus] = useState("Select a market to load its book.");
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadMarkets() {
+      try {
+        const response = await apiFetch(`${API_BASE}/api/solana/phoenix/markets`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Phoenix market request failed.");
+        if (cancelled) return;
+        const rows = Array.isArray(payload.markets) ? payload.markets : [];
+        setMarkets(rows);
+        setSelectedSymbol((current) => current || rows.find((row) => row.asset === "SOL")?.symbol || rows[0]?.symbol || "");
+        setMarketStatus(payload.errors?.length ? `Partial data · ${payload.errors.join(" · ")}` : "Phoenix · Solana mainnet");
+      } catch (error) {
+        if (!cancelled) setMarketStatus(error instanceof Error ? error.message : "Phoenix market data unavailable.");
+      }
+    }
+    loadMarkets();
+    const timer = setInterval(loadMarkets, 30000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedSymbol) {
+      setBook(null);
+      setBookStatus("No Phoenix market selected.");
+      return undefined;
+    }
+    async function loadBook() {
+      try {
+        const query = new URLSearchParams({ market: selectedSymbol });
+        const response = await apiFetch(`${API_BASE}/api/solana/phoenix/orderbook?${query}`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Phoenix order book request failed.");
+        if (cancelled) return;
+        setBook(payload);
+        setBookStatus(`Live REST snapshot · ${new Date(payload.updatedAt).toLocaleTimeString()}`);
+      } catch (error) {
+        if (!cancelled) {
+          setBook(null);
+          setBookStatus(error instanceof Error ? error.message : "Phoenix order book unavailable.");
+        }
+      }
+    }
+    loadBook();
+    const timer = setInterval(loadBook, 5000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [selectedSymbol]);
+
+  const selectedMarket = markets.find((market) => market.symbol === selectedSymbol);
+  return (
+    <section className="panel sandbox-orders-panel" style={{ marginBottom: 18 }}>
+      <div className="sandbox-section-heading">
+        <div><div className="eyebrow">SOLANA-NATIVE ORDER BOOK PERPS</div><h2>Phoenix</h2></div>
+        <span className="sandbox-muted-pill">{marketStatus}</span>
+      </div>
+      <div className="sandbox-home-markets">
+        {markets.map((market) => (
+          <button type="button" className="sandbox-home-market" key={market.symbol} onClick={() => setSelectedSymbol(market.symbol)} style={{ borderColor: selectedSymbol === market.symbol ? "#14F195" : undefined }}>
+            <TokenIcon asset={market.asset} size={32} />
+            <span className="sandbox-market-tab-copy"><strong>{market.asset}-PERP</strong><span>Phoenix · Solana mainnet</span></span>
+            <span className="sandbox-market-tab-price">{market.markPrice == null ? "Mark unavailable" : usd(market.markPrice)}<small>{market.volume24h == null ? "24h volume unavailable" : `Vol ${usd(market.volume24h)}`}</small></span>
+          </button>
+        ))}
+        {!markets.length && <p className="muted small">{marketStatus}</p>}
+      </div>
+      {selectedMarket && (
+        <div style={{ marginTop: 16 }}>
+          <div className="sandbox-section-heading">
+            <div><div className="eyebrow">LIVE ORDER BOOK SNAPSHOT</div><h3>{selectedMarket.symbol}</h3></div>
+            <span className="sandbox-muted-pill">{bookStatus}</span>
+          </div>
+          {book ? (
+            <div className="sandbox-table-wrap">
+              <table className="sandbox-table"><thead><tr><th>Side</th><th>Price</th><th>Size</th><th>Notional</th></tr></thead>
+                <tbody>
+                  {(book.asks || []).slice(0, 5).reverse().map((level, index) => <tr key={`a-${index}`}><td className="negative">ASK</td><td>{usd(level[0])}</td><td>{tokenAmount(level[1])}</td><td>{usd(level[0] * level[1])}</td></tr>)}
+                  <tr><td colSpan="4"><strong>Spread {money(book.spreadBps, 2)} bps</strong> · Best bid {usd(book.bestBid)} · Best ask {usd(book.bestAsk)}</td></tr>
+                  {(book.bids || []).slice(0, 5).map((level, index) => <tr key={`b-${index}`}><td className="positive">BID</td><td>{usd(level[0])}</td><td>{tokenAmount(level[1])}</td><td>{usd(level[0] * level[1])}</td></tr>)}
+                </tbody>
+              </table>
+            </div>
+          ) : <p className="muted small">{bookStatus}</p>}
+        </div>
+      )}
+      <p className="sandbox-footnote">Phoenix market metadata and order-book snapshots are live public data. The integration is read-only: no Phoenix account setup, transaction building, wallet signing or order submission is enabled yet.</p>
+    </section>
+  );
+}
+
 function JupiterPerpsWorkspace({ walletAddress }) {
   const [markets, setMarkets] = useState([]);
   const [marketStatus, setMarketStatus] = useState("Loading Jupiter Perps markets…");
@@ -1775,6 +1872,7 @@ function TradePage({ account, setAccount, prices, priceStatus, valuation = null,
       <section className="welcome-row"><div><div className="eyebrow">ARRAKIS SIMULATED EXCHANGE</div><h1>Trade<span className="accent-period">.</span></h1><p className="muted">Trade ETH, SOL and BNB perpetuals with test balances and live public reference prices.</p></div><div className="sandbox-status"><span className="sandbox-status-dot" /> ARRAKIS SANDBOX <span className="sandbox-muted-pill">{priceStatus}</span></div></section>
 
       <>
+      <PhoenixPerpsWorkspace />
       <JupiterPerpsWorkspace walletAddress={solanaWalletAddress} />
       <div className="sandbox-market-tabs" aria-label="Choose perpetual market">
         {Object.keys(MARKET_ASSETS).map((symbol) => <button key={symbol} type="button" className={asset === symbol ? 'sandbox-market-tab active' : 'sandbox-market-tab'} onClick={() => { setAsset(symbol); setNotice(null); setLimitPrice(String(prices[symbol]?.price || '')); setTakeProfit(''); setStopLoss(''); }}><TokenIcon asset={symbol} size={36} /><span className="sandbox-market-tab-copy"><strong>{symbol}-PERP</strong><span>{MARKET_ASSETS[symbol].name} perpetual</span></span><span className="sandbox-market-tab-price">{prices[symbol]?.price ? usd(prices[symbol].price) : '—'}<small className={Number(prices[symbol]?.change24h) >= 0 ? 'positive' : 'negative'}>{prices[symbol] ? `${Number(prices[symbol].change24h) >= 0 ? '+' : ''}${money(prices[symbol].change24h, 2)}%` : 'Loading'}</small></span></button>)}
