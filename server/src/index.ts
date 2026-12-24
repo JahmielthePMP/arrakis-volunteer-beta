@@ -12,7 +12,7 @@ import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
 import { buildJupiterPerpsClosePosition, buildJupiterPerpsOpenPosition, getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
-import { buildPhoenixLimitOrderTransaction, getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook, getPhoenixTraderState, getPhoenixTradeHistory } from "./phoenix-perps.js";
+import { buildPhoenixLimitOrderTransaction, buildPhoenixTraderRegistration, getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook, getPhoenixTraderState, getPhoenixTradeHistory } from "./phoenix-perps.js";
 import { getVelocityPerpsMarkets } from "./velocity-perps.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
@@ -2743,6 +2743,23 @@ app.get("/api/solana/phoenix/markets", async (_req, res) => {
     const message = error instanceof Error ? error.message : "Unknown Phoenix error";
     console.error("Phoenix market request failed:", message);
     return res.status(502).json({ error: "Phoenix market data is temporarily unavailable.", detail: message, executionEnabled: false });
+  }
+});
+
+app.post("/api/solana/phoenix/register-trader", async (req, res) => {
+  const parsed = z.object({
+    walletAddress: z.string().trim().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a valid Solana wallet address." });
+  try {
+    const existing = await getPhoenixTraderState(parsed.data.walletAddress, 0);
+    if (existing.hasTraderAccount) return res.status(409).json({ error: "This wallet already has a Phoenix trader account at PDA index 0." });
+    const result = await buildPhoenixTraderRegistration(parsed.data.walletAddress);
+    return res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Phoenix registration error";
+    console.error("Phoenix trader registration build failed:", message);
+    return res.status(502).json({ error: "Phoenix could not prepare registration. No transaction was submitted.", detail: message, signingRequired: false });
   }
 });
 
