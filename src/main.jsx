@@ -1817,6 +1817,8 @@ function PhoenixTraderPanel({ solanaWallet, refreshNonce = 0, onRefresh = () => 
             <div><span className="muted tiny">Maintenance margin</span><strong>{margin.maintenanceMargin == null ? "—" : usd(Number(margin.maintenanceMargin))}</strong></div>
             <div><span className="muted tiny">Risk state</span><strong>{margin.riskState || "—"}</strong></div>
             <div><span className="muted tiny">Risk tier</span><strong>{margin.riskTier || "—"}</strong></div>
+            <div><span className="muted tiny">Trader state</span><strong>{state.capabilities?.state || "—"}</strong></div>
+            <div><span className="muted tiny">Limit-order capability</span><strong>{state.capabilities?.placeLimitOrder?.immediate ? "Ready" : state.capabilities?.placeLimitOrder?.viaColdActivation ? "Cold activation" : "Unavailable"}</strong></div>
           </div> : <p className="muted small">Phoenix account exists, but margin calculations are currently unavailable.</p>}
           <div className="sandbox-section-heading"><div><div className="eyebrow">LIVE POSITIONS</div><h4>{positions.length} open position(s)</h4></div></div>
           {positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Base lots</th><th>Entry</th><th>Funding</th><th>TP / SL</th><th>Liquidation</th><th>Subaccount</th></tr></thead>
