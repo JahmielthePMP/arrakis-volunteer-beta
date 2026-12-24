@@ -131,3 +131,84 @@ export async function getPhoenixPerpsOrderBook(symbol: string) {
     executionEnabled: false,
   };
 }
+
+
+const PHOENIX_CANDLE_TIMEFRAMES = new Set(["1s", "5s", "1m", "5m", "15m", "30m", "1h", "4h", "1d"]);
+
+export async function getPhoenixPerpsCandles(
+  symbol: string,
+  timeframe: string,
+  from: number,
+  to: number,
+  limit = 10_000,
+) {
+  if (!PHOENIX_MAJOR_ASSETS.has(symbol) || !PHOENIX_CANDLE_TIMEFRAMES.has(timeframe)) {
+    throw new Error("Unsupported Phoenix perpetual market or candle timeframe.");
+  }
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from) {
+    throw new Error("Invalid Phoenix candle time range.");
+  }
+  const query = new URLSearchParams({
+    timeframe,
+    from: String(from),
+    to: String(to),
+    limit: String(Math.min(Math.max(Math.trunc(limit), 1), 10_000)),
+    includePartial: "true",
+    enableCache: "true",
+  });
+  const payload = objectValue(await phoenixGet<unknown>(
+    `/v1/candles_v2/${encodeURIComponent(symbol)}?${query}`,
+  ));
+  const bars = Array.isArray(payload.bars) ? payload.bars.map(objectValue) : [];
+  const normalized = bars.flatMap((bar) => {
+    const time = numberOrNull(bar.time);
+    const open = numberOrNull(bar.open);
+    const high = numberOrNull(bar.high);
+    const low = numberOrNull(bar.low);
+    const close = numberOrNull(bar.close);
+    if (time === null || open === null || high === null || low === null || close === null) return [];
+    return [{
+      time,
+      trade: { open, high, low, close },
+      mark: {
+        open: numberOrNull(bar.markOpen),
+        high: numberOrNull(bar.markHigh),
+        low: numberOrNull(bar.markLow),
+        close: numberOrNull(bar.markClose),
+      },
+      volume: numberOrNull(bar.volume),
+      volumeQuote: numberOrNull(bar.volumeQuote),
+      tradeCount: numberOrNull(bar.tradeCount),
+      isFinal: typeof bar.isFinal === "boolean" ? bar.isFinal : null,
+    }];
+  }).sort((a, b) => a.time - b.time);
+  if (!normalized.length) throw new Error("Phoenix returned no valid perpetual candles for this range.");
+  const hasCompleteMarkSeries = normalized.every((bar) =>
+    bar.mark.open !== null && bar.mark.high !== null && bar.mark.low !== null && bar.mark.close !== null
+  );
+  const candles = normalized.map((bar) => ({
+    time: bar.time,
+    ...(hasCompleteMarkSeries ? bar.mark : bar.trade),
+    volume: bar.volume,
+    volumeQuote: bar.volumeQuote,
+    tradeCount: bar.tradeCount,
+    isFinal: bar.isFinal,
+  }));
+  const page = objectValue(payload.page);
+  return {
+    venue: "phoenix",
+    network: "mainnet",
+    chain: "solana",
+    instrumentKind: "perpetual",
+    symbol,
+    timeframe,
+    priceBasis: hasCompleteMarkSeries ? "mark" : "trade",
+    candles,
+    count: candles.length,
+    from: numberOrNull(payload.from) ?? from,
+    to: numberOrNull(payload.to) ?? to,
+    hasMore: page.hasMore === true,
+    nextCursor: typeof page.nextCursor === "string" ? page.nextCursor : null,
+    executionEnabled: false,
+  };
+}
