@@ -1,5 +1,5 @@
 // Production lifecycle for the verified live perpetual feeds: Hyperliquid
-// activeAssetCtx, dYdX v4_trades, Phoenix marketStatsV2/l2Book, and Velocity DLOB L2. Owns one ManagedPerpFeed per venue and
+// activeAssetCtx, dYdX v4_trades, Phoenix marketStatsV2/l2Book, Velocity DLOB L2, and Pacifica prices/book/trades. Owns one ManagedPerpFeed per venue and
 // network, starts them once, tracks their reconnect timers so shutdown can clear
 // them, and isolates failures so one venue cannot disrupt another. It does not
 // touch the existing dYdX order-book socket in index.ts, and it has no execution
@@ -16,6 +16,7 @@ import {
   parseHyperliquidActiveAssetCtx,
   phoenixL2BookSubscription,
   phoenixMarketStatsSubscription,
+  parsePacificaMessage,
   parsePhoenixMessage,
   parseVelocityOrderbookMessage,
   WebSocketFeedTransport,
@@ -29,9 +30,10 @@ export const HYPERLIQUID_WS_URL: Record<FeedNetwork, string> = {
 
 export const PHOENIX_WS_URL = "wss://perp-api.phoenix.trade/v1/ws";
 export const VELOCITY_DLOB_WS_URL = "wss://dlob.velocity.exchange/ws";
+export const PACIFICA_WS_URL = "wss://ws.pacifica.fi/ws";
 
 export interface LiveFeedSpec {
-  venue: "hyperliquid" | "dydx" | "phoenix" | "velocity";
+  venue: "hyperliquid" | "dydx" | "phoenix" | "velocity" | "pacifica";
   network: FeedNetwork;
   /** Venue market identifier for the subscription: a coin for Hyperliquid, a ticker for dYdX. */
   market: string;
@@ -181,6 +183,21 @@ export function buildLiveFeeds(
     market: "BTC,ETH,SOL",
     transport: new WebSocketFeedTransport(VELOCITY_DLOB_WS_URL, velocitySubscriptions, clock),
     parse: (payload, receivedAt) => parseVelocityOrderbookMessage(payload, receivedAt),
+  });
+
+  const pacificaSubscriptions = [
+    { method: "subscribe", params: { source: "prices" } },
+    ...["BTC", "ETH", "SOL"].flatMap((symbol) => [
+      { method: "subscribe", params: { source: "book", symbol, agg_level: 10 } },
+      { method: "subscribe", params: { source: "trades", symbol } },
+    ]),
+  ];
+  supervisor.add({
+    venue: "pacifica",
+    network: "mainnet",
+    market: "BTC,ETH,SOL",
+    transport: new WebSocketFeedTransport(PACIFICA_WS_URL, pacificaSubscriptions, clock),
+    parse: (payload, receivedAt) => parsePacificaMessage(payload, receivedAt),
   });
 
   return supervisor;
