@@ -1757,6 +1757,8 @@ function PhoenixLimitOrderTicket({ solanaWallet, selectedMarket, onSubmitted = (
   const [collateral, setCollateral] = useState("25");
   const [leverage, setLeverage] = useState("2");
   const [limitPrice, setLimitPrice] = useState(selectedMarket?.markPrice ? String(selectedMarket.markPrice) : "");
+  const [takeProfit, setTakeProfit] = useState("");
+  const [stopLoss, setStopLoss] = useState("");
   const [postOnly, setPostOnly] = useState(true);
   const [preview, setPreview] = useState(null);
   const [status, setStatus] = useState("Connect a Wallet Standard Solana wallet to place Phoenix limit orders.");
@@ -1784,7 +1786,7 @@ function PhoenixLimitOrderTicket({ solanaWallet, selectedMarket, onSubmitted = (
       const response = await apiFetch(`${API_BASE}/api/solana/phoenix/limit-order`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ walletAddress, asset, side, collateralUsdc: collateral, leverage: Number(leverage), limitPrice: Number(limitPrice), postOnly }),
+        body: JSON.stringify({ walletAddress, asset, side, collateralUsdc: collateral, leverage: Number(leverage), limitPrice: Number(limitPrice), postOnly, takeProfitUsd: takeProfit, stopLossUsd: stopLoss }),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || "Phoenix could not prepare this order.");
@@ -1852,6 +1854,12 @@ function PhoenixLimitOrderTicket({ solanaWallet, selectedMarket, onSubmitted = (
             {["1.5", "2", "3", "5", "10", "20"].map((value) => <option key={value} value={value}>{value}x</option>)}
           </select>
         </label>
+        <label className="field-label">Take profit · USD (optional)
+          <input type="number" min="0" step="0.01" value={takeProfit} onChange={(event) => { setTakeProfit(event.target.value); setPreview(null); }} placeholder="Trigger price" />
+        </label>
+        <label className="field-label">Stop loss · USD (optional)
+          <input type="number" min="0" step="0.01" value={stopLoss} onChange={(event) => { setStopLoss(event.target.value); setPreview(null); }} placeholder="Trigger price" />
+        </label>
         <label className="field-label" style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <input type="checkbox" checked={postOnly} onChange={(event) => { setPostOnly(event.target.checked); setPreview(null); }} /> Post-only
         </label>
@@ -1871,6 +1879,7 @@ function PhoenixLimitOrderTicket({ solanaWallet, selectedMarket, onSubmitted = (
             <div><span className="muted tiny">Transaction size</span><strong>{preview.transactionSizeBytes} bytes</strong></div>
             <div><span className="muted tiny">Post-only</span><strong>{preview.postOnly ? "Yes" : "No"}</strong></div>
           </div>
+          {(takeProfit || stopLoss) && <p className="sandbox-footnote">Attached exits: {takeProfit ? `TP ${usd(Number(takeProfit))}` : ""}{takeProfit && stopLoss ? " · " : ""}{stopLoss ? `SL ${usd(Number(stopLoss))}` : ""}. Triggers must be on the correct side of the limit price.</p>}
         </div>
       )}
       <p className="sandbox-footnote" role="status" aria-live="polite">{status}</p>
