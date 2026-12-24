@@ -77,6 +77,8 @@ export async function getPhoenixPerpsMarkets() {
       markPrice: numberOrNull(markPriceObject.price, mark.markPrice, mark.mark_price, mark.price, markData.markPrice, markData.mark_price, markData.price),
       oraclePrice: numberOrNull(row.oraclePrice, row.oracle_price),
       fundingRate: numberOrNull(row.fundingRate, row.funding_rate),
+      makerFeePercent: numberOrNull(row.makerFee, row.maker_fee),
+      takerFeePercent: numberOrNull(row.takerFee, row.taker_fee),
       openInterest: numberOrNull(row.openInterest, row.open_interest),
       volume24h: numberOrNull(row.volume24h, row.volume_24h, row.volume),
       maxLeverage: numberOrNull(row.maxLeverage, row.max_leverage),
