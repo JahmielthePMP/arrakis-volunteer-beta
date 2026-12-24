@@ -422,8 +422,9 @@ function SolChart({ asset = 'SOL' }) {
       }
     }
     loadCandles()
-    const timer = setInterval(loadCandles, 15000)
-    return () => { cancelled = true; clearInterval(timer) }
+    const refreshMs = range === '1W' || range === null ? 15000 : ['1M', '3M', '6M', '1Y'].includes(range) ? 60000 : null
+    const timer = refreshMs ? setInterval(loadCandles, refreshMs) : null
+    return () => { cancelled = true; if (timer) clearInterval(timer) }
   }, [timeframe, asset, range, chartSource, activeChartSource])
 
   useEffect(() => {
