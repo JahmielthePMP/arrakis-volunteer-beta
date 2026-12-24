@@ -13,7 +13,7 @@ import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
 import { buildJupiterPerpsClosePosition, buildJupiterPerpsOpenPosition, getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
 import { buildPhoenixLimitOrderTransaction, buildPhoenixTraderRegistration, getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook, getPhoenixTraderState, getPhoenixTradeHistory } from "./phoenix-perps.js";
-import { getVelocityPerpsCandles, getVelocityPerpsMarkets } from "./velocity-perps.js";
+import { getVelocityPerpsCandles, getVelocityPerpsMarkets, getVelocityPerpsTrades } from "./velocity-perps.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
 import { createPerpHistoryRegistry, findHistoryConnector } from "./venue-connectors.js";
@@ -2875,6 +2875,22 @@ app.get("/api/solana/velocity/markets", async (_req, res) => {
 // Unified Solana perpetual market discovery. Each venue keeps its native
 // price semantics (Jupiter reference price, Phoenix mark, Velocity oracle); they
 // are not merged into one synthetic mark or treated as executable quotes.
+app.get("/api/solana/velocity/trades", async (req, res) => {
+  const parsed = z.object({
+    market: z.enum(["BTC", "ETH", "SOL"]),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a supported Velocity market and trade limit." });
+  try {
+    const result = await getVelocityPerpsTrades(parsed.data.market, parsed.data.limit);
+    return res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Velocity trade-history error";
+    console.error("Velocity trades request failed:", message);
+    return res.status(502).json({ error: "Velocity recent trades are temporarily unavailable.", detail: message });
+  }
+});
+
 app.get("/api/solana/velocity/candles", async (req, res) => {
   const parsed = z.object({
     market: z.enum(["BTC", "ETH", "SOL"]),
