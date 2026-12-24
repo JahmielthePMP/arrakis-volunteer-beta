@@ -2819,6 +2819,12 @@ app.get("/api/solana/markets", async (_req, res) => {
     const liveFunding = readNumber("funding");
     const liveOpenInterest = readNumber("openInterest");
     const liveVolume = readNumber("volume24h");
+    const liveBook = liveFeedStore.get<Record<string, unknown>>({
+      venue: "phoenix", network: "mainnet", instrumentId, feed: "book",
+    })?.value;
+    const liveSpreadBps = liveBook && typeof liveBook === "object"
+      ? Number((liveBook as Record<string, unknown>).spreadBps)
+      : NaN;
     return {
       ...market,
       markPrice: liveMark ?? market.markPrice,
@@ -2826,6 +2832,7 @@ app.get("/api/solana/markets", async (_req, res) => {
       fundingRate: liveFunding ?? market.fundingRate,
       openInterest: liveOpenInterest ?? market.openInterest,
       volume24h: liveVolume ?? market.volume24h,
+      spreadBps: Number.isFinite(liveSpreadBps) ? liveSpreadBps : null,
       priceBasis: "mark",
       referencePrice: liveMark ?? market.markPrice,
       live: liveMark !== null,
