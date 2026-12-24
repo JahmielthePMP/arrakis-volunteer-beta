@@ -2620,7 +2620,7 @@ function PacificaPerpsWorkspace({ solanaWallet }) {
     return () => { cancelled = true; clearInterval(timer); };
   }, [walletAddress, refreshNonce]);
 
-  const displayMarket = { ...selectedMarket, markPrice: livePrice?.mark ?? selectedMarket.markPrice, oraclePrice: livePrice?.oracle ?? selectedMarket.oraclePrice };
+  const displayMarket = { ...selectedMarket, markPrice: livePrice?.mark ?? selectedMarket.markPrice, oraclePrice: livePrice?.oracle ?? selectedMarket.oraclePrice, fundingRate: livePrice?.fundingRate ?? selectedMarket.fundingRate, openInterestUsd: livePrice?.openInterest ?? selectedMarket.openInterestUsd, volume24hUsd: livePrice?.volume24h ?? selectedMarket.volume24hUsd };
   const bids = book?.bids || [];
   const asks = book?.asks || [];
 
