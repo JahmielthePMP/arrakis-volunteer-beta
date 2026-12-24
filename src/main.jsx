@@ -1662,12 +1662,13 @@ function SolanaMarketExplorer() {
       <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search BTC, ETH, SOL or venue…" aria-label="Search Solana perpetual markets" style={{ width: "100%", maxWidth: 420, marginBottom: 12 }} />
       {visible.length ? (
         <div className="sandbox-table-wrap">
-          <table className="sandbox-table"><thead><tr><th>Market</th><th>Venue</th><th>Price</th><th>Funding</th><th>Borrow</th><th>Spread</th><th>Fee</th><th>Open interest</th><th>24h volume</th><th>Execution</th></tr></thead>
+          <table className="sandbox-table"><thead><tr><th>Market</th><th>Venue</th><th>Price</th><th>Funding</th><th>Max leverage</th><th>Borrow</th><th>Spread</th><th>Fee</th><th>Open interest</th><th>24h volume</th><th>Execution</th></tr></thead>
             <tbody>{visible.map((market) => <tr key={`${market.venue}-${market.symbol}`}>
               <td><strong>{market.asset}-PERP</strong></td>
               <td>{venueNames[market.venue] || market.venue}</td>
               <td>{market.referencePrice == null ? "—" : usd(market.referencePrice)} <span className="muted tiny">{priceNames[market.priceBasis] || market.priceBasis}</span></td>
               <td>{market.fundingRate == null ? "—" : `${money(Number(market.fundingRate) * 100, 4)}%`}</td>
+              <td>{market.maxLeverage == null ? "—" : `${market.maxLeverage}x`}</td>
               <td>{market.longBorrowRatePercent == null && market.shortBorrowRatePercent == null ? "—" : `L ${market.longBorrowRatePercent == null ? "—" : Number(market.longBorrowRatePercent).toFixed(4) + "%"} / S ${market.shortBorrowRatePercent == null ? "—" : Number(market.shortBorrowRatePercent).toFixed(4) + "%"}`}</td>
               <td>{market.spreadBps == null ? "—" : `${money(market.spreadBps, 2)} bps`}</td>
               <td>{market.takerFeePercent != null ? `Taker ${money(market.takerFeePercent, 4)}%` : market.openFeePercent != null ? `Open ${money(market.openFeePercent, 4)}%` : "—"}</td>
