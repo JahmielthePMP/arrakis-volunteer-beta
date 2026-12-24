@@ -1558,6 +1558,63 @@ function OrderBookPanel({ asset }) {
   )
 }
 
+function SolanaMarketExplorer() {
+  const [markets, setMarkets] = useState([]);
+  const [venues, setVenues] = useState({});
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("Loading Solana perpetual markets…");
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      try {
+        const response = await apiFetch(`${API_BASE}/api/solana/markets`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Solana market discovery failed.");
+        if (cancelled) return;
+        setMarkets(Array.isArray(payload.markets) ? payload.markets : []);
+        setVenues(payload.venues || {});
+        setStatus(payload.partial ? "Partial venue availability · data is not substituted" : "3 Solana venues responding");
+      } catch (error) {
+        if (!cancelled) setStatus(error instanceof Error ? error.message : "Solana market discovery unavailable.");
+      }
+    }
+    load();
+    const timer = setInterval(load, 30000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, []);
+  const visible = markets.filter((market) => `${market.asset} ${market.symbol} ${market.venue}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const venueNames = { "jupiter-perps": "Jupiter", phoenix: "Phoenix", velocity: "Velocity" };
+  const priceNames = { reference: "Reference", mark: "Mark", oracle: "Oracle" };
+  return (
+    <section className="panel sandbox-orders-panel" style={{ marginBottom: 18 }}>
+      <div className="sandbox-section-heading">
+        <div><div className="eyebrow">CROSS-VENUE DISCOVERY · SOLANA MAINNET</div><h2>Perpetual markets</h2></div>
+        <span className="sandbox-muted-pill">{status}</span>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "10px 0 14px" }}>
+        {Object.entries(venues).map(([venue, state]) => <span key={venue} className="sandbox-muted-pill">{venueNames[venue] || venue} · {state}</span>)}
+      </div>
+      <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search BTC, ETH, SOL or venue…" aria-label="Search Solana perpetual markets" style={{ width: "100%", maxWidth: 420, marginBottom: 12 }} />
+      {visible.length ? (
+        <div className="sandbox-table-wrap">
+          <table className="sandbox-table"><thead><tr><th>Market</th><th>Venue</th><th>Price</th><th>Funding</th><th>Open interest</th><th>24h volume</th><th>Access</th></tr></thead>
+            <tbody>{visible.map((market) => <tr key={`${market.venue}-${market.symbol}`}>
+              <td><strong>{market.asset}-PERP</strong></td>
+              <td>{venueNames[market.venue] || market.venue}</td>
+              <td>{market.referencePrice == null ? "—" : usd(market.referencePrice)} <span className="muted tiny">{priceNames[market.priceBasis] || market.priceBasis}</span></td>
+              <td>{market.fundingRate == null ? "—" : `${money(Number(market.fundingRate) * 100, 4)}%`}</td>
+              <td>{market.openInterest == null ? "—" : money(market.openInterest, 2)}</td>
+              <td>{market.volume24h == null ? "—" : usd(market.volume24h)}</td>
+              <td><span className="sandbox-muted-pill">Read-only</span></td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      ) : <p className="muted small">{markets.length ? "No markets match that search." : status}</p>}
+      <p className="sandbox-footnote">Venue price bases are kept separate: Jupiter reference price, Phoenix mark, Velocity oracle. Funding and volume are shown only when supplied by the venue. This discovery layer does not imply execution support.</p>
+    </section>
+  );
+}
+
 function PhoenixPerpsWorkspace() {
   const [markets, setMarkets] = useState([]);
   const [selectedSymbol, setSelectedSymbol] = useState("");
@@ -1933,6 +1990,7 @@ function TradePage({ account, setAccount, prices, priceStatus, valuation = null,
       <section className="welcome-row"><div><div className="eyebrow">ARRAKIS SIMULATED EXCHANGE</div><h1>Trade<span className="accent-period">.</span></h1><p className="muted">Trade BTC, ETH, SOL and BNB in the sandbox, alongside live Solana venue market intelligence.</p></div><div className="sandbox-status"><span className="sandbox-status-dot" /> ARRAKIS SANDBOX <span className="sandbox-muted-pill">{priceStatus}</span></div></section>
 
       <>
+      <SolanaMarketExplorer />
       <PhoenixPerpsWorkspace />
       <VelocityPerpsWorkspace />
       <JupiterPerpsWorkspace walletAddress={solanaWalletAddress} />
