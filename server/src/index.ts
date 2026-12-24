@@ -3170,9 +3170,21 @@ app.get("/api/solana/markets", async (_req, res) => {
       const liveMark = liveFeedStore.get<number>({
         venue: "pacifica", network: "mainnet", instrumentId: market.symbol, feed: "mark",
       })?.value;
+      const liveFunding = liveFeedStore.get<number>({
+        venue: "pacifica", network: "mainnet", instrumentId: market.symbol, feed: "funding",
+      })?.value;
+      const liveOpenInterest = liveFeedStore.get<number>({
+        venue: "pacifica", network: "mainnet", instrumentId: market.symbol, feed: "openInterest",
+      })?.value;
+      const liveVolume = liveFeedStore.get<number>({
+        venue: "pacifica", network: "mainnet", instrumentId: market.symbol, feed: "volume24h",
+      })?.value;
       return {
         ...market,
         markPrice: Number.isFinite(liveMark) ? liveMark : market.markPrice,
+        fundingRate: Number.isFinite(liveFunding) ? liveFunding : market.fundingRate,
+        openInterestUsd: Number.isFinite(liveOpenInterest) ? liveOpenInterest : market.openInterestUsd,
+        volume24hUsd: Number.isFinite(liveVolume) ? liveVolume : market.volume24hUsd,
         spreadBps: Number.isFinite(spread) ? spread : null,
         priceBasis: "mark",
         referencePrice: Number.isFinite(liveMark) ? liveMark : market.markPrice,
