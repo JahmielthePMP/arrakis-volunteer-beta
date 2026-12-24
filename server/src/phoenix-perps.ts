@@ -49,7 +49,7 @@ export async function getPhoenixPerpsMarkets() {
   const listed = unwrapRows(payload).filter((row) => {
     const symbol = marketSymbol(row);
     const asset = marketAsset(symbol, row);
-    const status = String(row.status ?? row.marketStatus ?? "active").toLowerCase();
+    const status = String(row.marketStatus ?? row.status ?? "active").toLowerCase();
     return symbol && PHOENIX_MAJOR_ASSETS.has(asset) && !["inactive", "delisted", "halted", "disabled"].includes(status);
   });
 
@@ -64,6 +64,7 @@ export async function getPhoenixPerpsMarkets() {
     }
     const mark = objectValue(markPayload);
     const markData = objectValue(mark.data);
+    const markPriceObject = objectValue(mark.markPrice);
     return {
       venue: "phoenix",
       network: "mainnet",
@@ -73,7 +74,7 @@ export async function getPhoenixPerpsMarkets() {
       asset,
       baseAsset: asset,
       quoteAsset: String(row.quoteAsset ?? row.quote_asset ?? "USD"),
-      markPrice: numberOrNull(mark.markPrice, mark.mark_price, mark.price, markData.markPrice, markData.mark_price, markData.price),
+      markPrice: numberOrNull(markPriceObject.price, mark.markPrice, mark.mark_price, mark.price, markData.markPrice, markData.mark_price, markData.price),
       oraclePrice: numberOrNull(row.oraclePrice, row.oracle_price),
       fundingRate: numberOrNull(row.fundingRate, row.funding_rate),
       openInterest: numberOrNull(row.openInterest, row.open_interest),
