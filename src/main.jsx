@@ -280,6 +280,7 @@ function SolChart({ asset = 'SOL' }) {
   const smaRef = useRef(null)
   const toolRef = useRef('crosshair')
   const [timeframe, setTimeframe] = useState('1h')
+  const [range, setRange] = useState('1W')
   const timeframeRef = useRef(timeframe)
   const firstMeasureRef = useRef(null)
   const priceLinesRef = useRef([])
@@ -361,7 +362,13 @@ function SolChart({ asset = 'SOL' }) {
     async function loadCandles() {
       setChartStatus('Loading reference candles')
       try {
-        const payload = await fetchReference(`/klines?asset=${encodeURIComponent(asset)}&interval=${encodeURIComponent(timeframe)}&limit=200`)
+        const rangeIntervals = { '1W': '1h', '1M': '4h', '3M': '1d', '6M': '1d', '1Y': '1d', '3Y': '1w', '5Y': '1w', '7Y': '1w', 'ALL': '1M' }
+        const rangeDurations = { '1W': 7, '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '3Y': 365 * 3, '5Y': 365 * 5, '7Y': 365 * 7 }
+        const selectedInterval = range ? rangeIntervals[range] : timeframe
+        const endTime = Date.now()
+        const startTime = range === 'ALL' ? Date.UTC(2017, 0, 1) : range ? endTime - rangeDurations[range] * 24 * 60 * 60 * 1000 : null
+        const params = new URLSearchParams({ asset, interval: selectedInterval, ...(range ? { startTime: String(startTime), endTime: String(endTime) } : { limit: '200' }) })
+        const payload = await fetchReference(`/klines?${params.toString()}`)
         if (cancelled || !candleRef.current) return
         const rows = Array.isArray(payload.candles) ? payload.candles : []
         const candles = rows.map((row) => ({ time: Math.floor(Number(row.openTime) / 1000), open: Number(row.open), high: Number(row.high), low: Number(row.low), close: Number(row.close) })).filter((row) => Number.isFinite(row.time) && Number.isFinite(row.close))
@@ -392,7 +399,7 @@ function SolChart({ asset = 'SOL' }) {
     loadCandles()
     const timer = setInterval(loadCandles, 15000)
     return () => { cancelled = true; clearInterval(timer) }
-  }, [timeframe, asset])
+  }, [timeframe, asset, range])
 
   useEffect(() => {
     candleRef.current?.applyOptions({ visible: chartType === 'candles' })
@@ -412,7 +419,10 @@ function SolChart({ asset = 'SOL' }) {
     <section className="panel chart-panel">
       <div className="panel-heading chart-heading">
         <div><div className="eyebrow">MARKET CHART</div><h2>{asset} / USDT</h2><p className="muted small">Binance spot reference (not perpetual mark or execution price) · Sandbox settlement</p></div>
-        <div className="timeframes" aria-label="Chart timeframe">{['1m', '5m', '15m', '1h', '4h', '1d', '1w'].map((frame) => <button key={frame} type="button" className={timeframe === frame ? 'timeframe active' : 'timeframe'} onClick={() => setTimeframe(frame)}>{frame}</button>)}</div>
+        <div style={{ display: 'grid', gap: 7, justifyItems: 'end' }}>
+          <div className="timeframes" aria-label="Historical range">{['1W', '1M', '3M', '6M', '1Y', '3Y', '5Y', '7Y', 'ALL'].map((item) => <button key={item} type="button" className={range === item ? 'timeframe active' : 'timeframe'} onClick={() => { setRange(item); setTimeframe(({ '1W': '1h', '1M': '4h', '3M': '1d', '6M': '1d', '1Y': '1d', '3Y': '1w', '5Y': '1w', '7Y': '1w', 'ALL': '1M' })[item]); }}>{item}</button>)}</div>
+          <div className="timeframes" aria-label="Candle interval">{['1m', '5m', '15m', '1h', '4h', '1d', '1w'].map((frame) => <button key={frame} type="button" className={!range && timeframe === frame ? 'timeframe active' : 'timeframe'} onClick={() => { setRange(null); setTimeframe(frame); }}>{frame}</button>)}</div>
+        </div>
       </div>
       <div className="arrakis-chart-toolbar" role="toolbar" aria-label="Chart tools">
         <div className="arrakis-tool-group"><button type="button" className={tool === 'crosshair' ? 'active' : ''} onClick={() => chooseTool('crosshair')} title="Crosshair">Crosshair</button><button type="button" className={tool === 'ruler' ? 'active' : ''} onClick={() => chooseTool('ruler')} title="Measure price and percentage movement">Ruler</button><button type="button" className={tool === 'horizontal' ? 'active' : ''} onClick={() => chooseTool('horizontal')} title="Add horizontal price level">Horizontal line</button></div>
