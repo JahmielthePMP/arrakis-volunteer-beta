@@ -90,6 +90,15 @@ export async function getJupiterPerpsPositions(walletAddress: string) {
     leverage: finiteOrNull(row.leverage),
     createdTime: finiteOrNull(row.createdTime),
     updatedTime: finiteOrNull(row.updatedTime),
+    tpslRequests: Array.isArray(row.tpslRequests) ? row.tpslRequests.filter((item) => typeof item === "object" && item !== null).map((item) => {
+      const request = item as Record<string, unknown>;
+      return {
+        requestType: typeof request.requestType === "string" ? request.requestType : "unknown",
+        triggerPriceUsd: rawUsdOrNull(request.triggerPriceUsd),
+        sizePercentage: finiteOrNull(request.sizePercentage),
+        entirePosition: request.entirePosition === true,
+      };
+    }) : [],
   }));
 
   return { walletAddress, positions, count: positions.length, source: "Jupiter Perps API", executionEnabled: false };
@@ -102,6 +111,8 @@ export interface JupiterOpenPositionInput {
   side: "long" | "short";
   collateralUsdc: string;
   leverage: string;
+  takeProfitUsd?: string;
+  stopLossUsd?: string;
 }
 
 function decimalToBaseUnits(value: string, decimals: number): string {
@@ -129,6 +140,10 @@ export async function buildJupiterPerpsOpenPosition(input: JupiterOpenPositionIn
       maxSlippageBps: "100",
       side: input.side,
       walletAddress: input.walletAddress,
+      tpsl: [
+        ...(input.takeProfitUsd ? [{ receiveToken: "USDC", triggerPrice: decimalToBaseUnits(input.takeProfitUsd, 6), requestType: "tp" }] : []),
+        ...(input.stopLossUsd ? [{ receiveToken: "USDC", triggerPrice: decimalToBaseUnits(input.stopLossUsd, 6), requestType: "sl" }] : []),
+      ],
     }),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
@@ -167,6 +182,7 @@ export async function buildJupiterPerpsOpenPosition(input: JupiterOpenPositionIn
     quote: normalizedQuote,
     serializedTxBase64: payload.serializedTxBase64,
     txMetadata: objectValue(payload.txMetadata),
+    tpsl: Array.isArray(payload.tpsl) ? payload.tpsl : [],
     signingRequired: true,
     executionEnabled: false,
     note: "Unsigned mainnet transaction only. The connected wallet must explicitly sign and submit it.",
