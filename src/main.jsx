@@ -2132,7 +2132,7 @@ function PhoenixPerpsWorkspace({ solanaWallet }) {
   );
 }
 
-function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, onSelectMarket = () => {}, onSubmitted = () => {} }) {
+function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, accountInfo, onSelectMarket = () => {}, onSubmitted = () => {} }) {
   const [orderType, setOrderType] = useState("market");
   const [side, setSide] = useState("long");
   const [notionalUsd, setNotionalUsd] = useState("100");
@@ -2160,6 +2160,8 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
   const lotSize = Number(selectedMarket?.lotSize || 0);
   const amount = lotSize > 0 ? Math.floor((rawAmount + 1e-12) / lotSize) * lotSize : rawAmount;
   const amountText = Number.isFinite(amount) && amount > 0 ? amount.toFixed(10).replace(/0+$/, "").replace(/\.$/, "") : "";
+  const estimatedFeeRate = orderType === "limit" && tif === "ALO" ? Number(accountInfo?.maker_fee) : Number(accountInfo?.taker_fee);
+  const estimatedFee = Number.isFinite(estimatedFeeRate) ? Number(notionalUsd || 0) * estimatedFeeRate : null;
 
   const currentMarginSetting = accountSettings?.margin_settings?.find((setting) => setting.symbol === selectedMarket?.symbol);
   const currentLeverage = currentMarginSetting?.leverage ?? selectedMarket?.maxLeverage ?? null;
@@ -2342,12 +2344,14 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
         <div><span className="muted tiny">Mark price</span><strong>{markPrice > 0 ? usd(markPrice) : "—"}</strong></div>
         <div><span className="muted tiny">Estimated base amount</span><strong>{amountText || "—"}</strong></div>
         <div><span className="muted tiny">Estimated notional</span><strong>{usd(Number(notionalUsd) || 0)}</strong></div>
+        <div><span className="muted tiny">Estimated fee</span><strong>{estimatedFee == null ? "—" : usd(estimatedFee)}</strong></div>
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
         <button type="button" className="button button-secondary" disabled={!canSign || busy || !leverage || Number(leverage) === currentLeverage} onClick={applyLeverage}>{busy ? "Signing…" : `Set leverage to ${leverage || "—"}x`}</button>
         <button type="button" className="button button-secondary" disabled={!canSign || busy || marginMode === currentMarginMode} onClick={applyMarginMode}>{busy ? "Signing…" : `Set ${marginMode} margin`}</button>
         <button type="button" className="button button-primary" disabled={!canSign || busy || !amountText || Boolean(triggerError) || !leverageReady} onClick={submitOrder}>{busy ? "Waiting for wallet…" : "Review & sign Pacifica order"}</button>
       </div>
+      <p className="sandbox-footnote">Fee estimate uses your current Pacifica fee tier; actual fees depend on maker/taker execution and final filled amount.</p>
       <p className="sandbox-footnote">Current account leverage: {currentLeverage == null ? "default" : `${currentLeverage}x`} · new setting: {leverage || "—"}x. Margin mode: {currentMarginMode}. New positions use the account's current market settings.</p>
       {!leverageReady && <p className="sandbox-footnote">Apply the selected leverage and wait for Pacifica to confirm the account setting before placing an order. New accounts default to the market's maximum leverage.</p>}
       {leverageStatus && <p className="sandbox-footnote" role="status" aria-live="polite">{leverageStatus}</p>}
@@ -2696,7 +2700,7 @@ function PacificaPerpsWorkspace({ solanaWallet }) {
         <tbody>{trades.slice(0, 20).map((trade, index) => <tr key={trade.id || `${trade.timestamp || trade.createdAt}-${index}`}>
           <td>{trade.timestamp || trade.createdAt ? new Date(trade.timestamp || trade.createdAt).toLocaleTimeString() : "—"}</td><td className={String(trade.side).toLowerCase().includes("bid") || String(trade.side).toLowerCase().includes("buy") ? "positive" : "negative"}>{trade.side}</td><td>{usd(Number(trade.price))}</td><td>{money(Number(trade.amount), 5)}</td><td>{trade.cause || "normal"}</td>
         </tr>)}</tbody></table></div> : <p className="muted small">{tradesStatus}</p>}
-      <PacificaOrderTicket solanaWallet={solanaWallet} selectedMarket={displayMarket} accountSettings={accountData?.settings} onSelectMarket={setSelectedAsset} onSubmitted={() => setRefreshNonce((value) => value + 1)} />
+      <PacificaOrderTicket solanaWallet={solanaWallet} selectedMarket={displayMarket} accountSettings={accountData?.settings} accountInfo={accountData?.accountInfo} onSelectMarket={setSelectedAsset} onSubmitted={() => setRefreshNonce((value) => value + 1)} />
       <PacificaAccountPanel solanaWallet={solanaWallet} accountData={accountData} status={accountStatus} selectedAsset={selectedAsset} onRefresh={() => setRefreshNonce((value) => value + 1)} />
     </section>
   );
