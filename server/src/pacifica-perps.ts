@@ -120,7 +120,7 @@ export async function getPacificaOrderBook(symbol: string, aggLevel = 10) {
 export async function getPacificaRecentTrades(symbol: string) {
   if (!PACIFICA_ASSETS.has(symbol)) throw new Error("Unsupported Pacifica perpetual market.");
   const query = new URLSearchParams({ symbol });
-  const payload = objectValue(await pacificaGet<unknown[]>(`/trades?${query}`));
+  const payload = await pacificaGet<unknown[]>(`/trades?${query}`);
   const trades = (Array.isArray(payload) ? payload : []).map(objectValue).flatMap((row) => {
     const price = finiteOrNull(row.price);
     const amount = finiteOrNull(row.amount);
@@ -167,8 +167,9 @@ export async function getPacificaCandles(
   return { venue: "pacifica", network: "mainnet", symbol, interval, priceBasis, candles, count: candles.length };
 }
 
-async function pacificaAccountArray(path: string, account: string, limit = 50) {
-  const query = new URLSearchParams({ account, limit: String(Math.min(Math.max(Math.trunc(limit), 1), 100)) });
+async function pacificaAccountArray(path: string, account: string, limit?: number) {
+  const query = new URLSearchParams({ account });
+  if (limit !== undefined) query.set("limit", String(Math.min(Math.max(Math.trunc(limit), 1), 100)));
   const result = await pacificaGet<unknown>(`${path}?${query}`);
   const payload = objectValue(result);
   return Array.isArray(result) ? result : Array.isArray(payload.data) ? payload.data : [];
