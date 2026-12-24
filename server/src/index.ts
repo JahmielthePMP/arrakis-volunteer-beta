@@ -12,7 +12,7 @@ import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
 import { getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
-import { getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook } from "./phoenix-perps.js";
+import { getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook } from "./phoenix-perps.js";
 import { getVelocityPerpsMarkets } from "./velocity-perps.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
@@ -2689,6 +2689,25 @@ app.get("/api/solana/phoenix/markets", async (_req, res) => {
     const message = error instanceof Error ? error.message : "Unknown Phoenix error";
     console.error("Phoenix market request failed:", message);
     return res.status(502).json({ error: "Phoenix market data is temporarily unavailable.", detail: message, executionEnabled: false });
+  }
+});
+
+app.get("/api/solana/phoenix/candles", async (req, res) => {
+  const parsed = z.object({
+    market: z.enum(["BTC", "ETH", "SOL"]),
+    timeframe: z.enum(["1s", "5s", "1m", "5m", "15m", "30m", "1h", "4h", "1d"]),
+    from: z.coerce.number().int().nonnegative(),
+    to: z.coerce.number().int().positive(),
+    limit: z.coerce.number().int().min(1).max(10_000).default(10_000),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a supported Phoenix market, timeframe and millisecond range.", executionEnabled: false });
+  try {
+    const result = await getPhoenixPerpsCandles(parsed.data.market, parsed.data.timeframe, parsed.data.from, parsed.data.to, parsed.data.limit);
+    return res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Phoenix candle error";
+    console.error("Phoenix candle request failed:", message);
+    return res.status(502).json({ error: "Phoenix perpetual candles are temporarily unavailable.", detail: message, executionEnabled: false });
   }
 });
 
