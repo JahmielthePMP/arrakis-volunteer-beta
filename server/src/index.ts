@@ -2987,7 +2987,8 @@ app.get("/api/solana/pacifica/live", (req, res) => {
     book,
     trades,
     connection,
-    executionEnabled: false,
+    executionEnabled: true,
+    requiresWalletSignature: true,
   });
 });
 
