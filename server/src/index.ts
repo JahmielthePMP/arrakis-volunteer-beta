@@ -2687,6 +2687,8 @@ app.post("/api/solana/jupiter/open-position", async (req, res) => {
     side: z.enum(["long", "short"]),
     collateralUsdc: z.string().regex(/^\d{1,5}(?:\.\d{1,6})?$/),
     leverage: z.string().regex(/^\d{1,2}(?:\.\d)?$/),
+    takeProfitUsd: z.union([z.string().regex(/^\d{1,7}(?:\.\d{1,6})?$/), z.literal("")]).optional(),
+    stopLossUsd: z.union([z.string().regex(/^\d{1,7}(?:\.\d{1,6})?$/), z.literal("")]).optional(),
   }).safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: "Provide a valid wallet, BTC/ETH/SOL market, side, USDC collateral and leverage." });
