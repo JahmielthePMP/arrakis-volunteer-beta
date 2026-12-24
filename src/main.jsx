@@ -2141,6 +2141,8 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
   const [slippage, setSlippage] = useState("0.5");
   const [leverage, setLeverage] = useState("");
   const [leverageStatus, setLeverageStatus] = useState("");
+  const [marginMode, setMarginMode] = useState("cross");
+  const [marginModeStatus, setMarginModeStatus] = useState("");
   const [tif, setTif] = useState("GTC");
   const [reduceOnly, setReduceOnly] = useState(false);
   const [takeProfit, setTakeProfit] = useState("");
@@ -2159,6 +2161,7 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
 
   const currentMarginSetting = accountSettings?.margin_settings?.find((setting) => setting.symbol === selectedMarket?.symbol);
   const currentLeverage = currentMarginSetting?.leverage ?? selectedMarket?.maxLeverage ?? null;
+  const currentMarginMode = currentMarginSetting?.isolated ? "isolated" : "cross";
 
   useEffect(() => {
     setLimitPrice(selectedMarket?.markPrice ? String(selectedMarket.markPrice) : "");
@@ -2166,6 +2169,7 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
     setTakeProfit("");
     setStopLoss("");
     setLeverage(String(currentMarginSetting?.leverage ?? selectedMarket?.maxLeverage ?? 1));
+    setMarginMode(currentMarginSetting?.isolated ? "isolated" : "cross");
   }, [selectedMarket?.symbol, Boolean(accountSettings)]);
 
   function buildAction() {
@@ -2206,6 +2210,21 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
       onSubmitted();
     } catch (error) {
       setLeverageStatus(error instanceof Error ? error.message : "Could not update leverage.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyMarginMode() {
+    if (!canSign || !marginMode) return;
+    setBusy(true);
+    setMarginModeStatus("Waiting for wallet signature…");
+    try {
+      await signPacificaAction(solanaWallet, "update_margin_mode", { symbol: selectedMarket?.symbol || "SOL", is_isolated: marginMode === "isolated" });
+      setMarginModeStatus(`Margin mode set to ${marginMode}`);
+      onSubmitted();
+    } catch (error) {
+      setMarginModeStatus(error instanceof Error ? error.message : "Could not update margin mode.");
     } finally {
       setBusy(false);
     }
@@ -2268,6 +2287,11 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
             {[1, 2, 3, 5, 10, 20, 50, 100].filter((value) => !selectedMarket?.maxLeverage || value <= selectedMarket.maxLeverage).map((value) => <option key={value} value={String(value)}>{value}x</option>)}
           </select>
         </label>
+        <label className="field-label">Margin mode
+          <select value={marginMode} onChange={(event) => setMarginMode(event.target.value)}>
+            <option value="cross">Cross</option><option value="isolated">Isolated</option>
+          </select>
+        </label>
         {orderType === "limit" || orderType === "stop-limit" ? <label className="field-label">Limit price
           <input type="number" min="0.000001" step="0.01" value={limitPrice} onChange={(event) => setLimitPrice(event.target.value)} />
         </label> : null}
@@ -2306,10 +2330,12 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
         <button type="button" className="button button-secondary" disabled={!canSign || busy || !leverage || Number(leverage) === currentLeverage} onClick={applyLeverage}>{busy ? "Signing…" : `Set leverage to ${leverage || "—"}x`}</button>
+        <button type="button" className="button button-secondary" disabled={!canSign || busy || marginMode === currentMarginMode} onClick={applyMarginMode}>{busy ? "Signing…" : `Set ${marginMode} margin`}</button>
         <button type="button" className="button button-primary" disabled={!canSign || busy || !amountText || Boolean(triggerError)} onClick={submitOrder}>{busy ? "Waiting for wallet…" : "Review & sign Pacifica order"}</button>
       </div>
-      <p className="sandbox-footnote">Current account leverage: {currentLeverage == null ? "default" : `${currentLeverage}x`} · new setting: {leverage || "—"}x. New positions use the account's current market leverage.</p>
+      <p className="sandbox-footnote">Current account leverage: {currentLeverage == null ? "default" : `${currentLeverage}x`} · new setting: {leverage || "—"}x. Margin mode: {currentMarginMode}. New positions use the account's current market settings.</p>
       {leverageStatus && <p className="sandbox-footnote" role="status" aria-live="polite">{leverageStatus}</p>}
+      {marginModeStatus && <p className="sandbox-footnote" role="status" aria-live="polite">{marginModeStatus}</p>}
       <p className="sandbox-footnote" role="status" aria-live="polite">{status}</p>
       <p className="sandbox-footnote">Pacifica uses an Ed25519 wallet message signature for order actions, not a Solana transaction signature. Your wallet signs the exact order payload; the backend verifies that signature and forwards the request. No private key leaves the wallet. Review the order type, amount, trigger prices and slippage before approving.</p>
       {!canSign && walletAddress && <p className="sandbox-footnote">This wallet can connect but does not expose the Wallet Standard signMessage feature required by Pacifica.</p>}
