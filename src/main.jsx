@@ -1919,7 +1919,7 @@ function TradePage({ account, setAccount, prices, priceStatus, valuation = null,
 
   return (
     <div className="page-stack sandbox-page">
-      <section className="welcome-row"><div><div className="eyebrow">ARRAKIS SIMULATED EXCHANGE</div><h1>Trade<span className="accent-period">.</span></h1><p className="muted">Trade ETH, SOL and BNB perpetuals with test balances and live public reference prices.</p></div><div className="sandbox-status"><span className="sandbox-status-dot" /> ARRAKIS SANDBOX <span className="sandbox-muted-pill">{priceStatus}</span></div></section>
+      <section className="welcome-row"><div><div className="eyebrow">ARRAKIS SIMULATED EXCHANGE</div><h1>Trade<span className="accent-period">.</span></h1><p className="muted">Trade BTC, ETH, SOL and BNB in the sandbox, alongside live Solana venue market intelligence.</p></div><div className="sandbox-status"><span className="sandbox-status-dot" /> ARRAKIS SANDBOX <span className="sandbox-muted-pill">{priceStatus}</span></div></section>
 
       <>
       <PhoenixPerpsWorkspace />
@@ -2212,7 +2212,7 @@ function SolanaWalletControl({ onWalletChange = () => {} }) {
 
   function findProvider() {
     if (typeof window === "undefined") return null;
-    const candidates = [window.phantom?.solana, window.solflare, window.solana];
+    const candidates = [window.phantom?.solana, window.backpack?.solana, window.solflare, window.solana];
     return candidates.find((candidate) => candidate && typeof candidate.connect === "function") || null;
   }
 
