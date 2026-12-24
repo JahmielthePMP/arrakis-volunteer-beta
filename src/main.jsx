@@ -2398,7 +2398,8 @@ function PacificaAccountPanel({ solanaWallet, accountData, status, selectedAsset
     setBusyOrder(orderKey);
     setActionStatus("Waiting for wallet signature…");
     try {
-      const isStop = String(order.order_type || "").startsWith("stop");
+      const orderType = String(order.order_type || "").toLowerCase();
+      const isStop = orderType.includes("stop") || orderType.includes("take_profit");
       const type = isStop ? "cancel_stop_order" : "cancel_order";
       await signPacificaAction(solanaWallet, type, { symbol: order.symbol, order_id: Number(order.order_id) });
       setActionStatus(`Order ${order.order_id} cancellation submitted.`);
