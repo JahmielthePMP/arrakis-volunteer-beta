@@ -1632,7 +1632,7 @@ function SolanaMarketExplorer() {
               <td>{venueNames[market.venue] || market.venue}</td>
               <td>{market.referencePrice == null ? "—" : usd(market.referencePrice)} <span className="muted tiny">{priceNames[market.priceBasis] || market.priceBasis}</span></td>
               <td>{market.fundingRate == null ? "—" : `${money(Number(market.fundingRate) * 100, 4)}%`}</td>
-              <td>{market.longBorrowRatePercent == null && market.shortBorrowRatePercent == null ? "—" : `L ${money(market.longBorrowRatePercent, 4)}% / S ${money(market.shortBorrowRatePercent, 4)}%`}</td>
+              <td>{market.longBorrowRatePercent == null && market.shortBorrowRatePercent == null ? "—" : `L ${market.longBorrowRatePercent == null ? "—" : Number(market.longBorrowRatePercent).toFixed(4) + "%"} / S ${market.shortBorrowRatePercent == null ? "—" : Number(market.shortBorrowRatePercent).toFixed(4) + "%"}`}</td>
               <td>{market.spreadBps == null ? "—" : `${money(market.spreadBps, 2)} bps`}</td>
               <td>{market.takerFeePercent != null ? `Taker ${money(market.takerFeePercent, 4)}%` : market.openFeePercent != null ? `Open ${money(market.openFeePercent, 4)}%` : "—"}</td>
               <td>{market.openInterest == null ? "—" : money(market.openInterest, 2)}</td>
