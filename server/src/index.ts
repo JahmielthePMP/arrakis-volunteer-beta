@@ -12,7 +12,7 @@ import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
 import { buildJupiterPerpsClosePosition, buildJupiterPerpsOpenPosition, getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
-import { getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook, getPhoenixTraderState, getPhoenixTradeHistory } from "./phoenix-perps.js";
+import { buildPhoenixLimitOrderTransaction, getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook, getPhoenixTraderState, getPhoenixTradeHistory } from "./phoenix-perps.js";
 import { getVelocityPerpsMarkets } from "./velocity-perps.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
@@ -2743,6 +2743,31 @@ app.get("/api/solana/phoenix/markets", async (_req, res) => {
     const message = error instanceof Error ? error.message : "Unknown Phoenix error";
     console.error("Phoenix market request failed:", message);
     return res.status(502).json({ error: "Phoenix market data is temporarily unavailable.", detail: message, executionEnabled: false });
+  }
+});
+
+app.post("/api/solana/phoenix/limit-order", async (req, res) => {
+  const parsed = z.object({
+    walletAddress: z.string().trim().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+    asset: z.enum(["BTC", "ETH", "SOL"]),
+    side: z.enum(["long", "short"]),
+    collateralUsdc: z.string().regex(/^\d{1,5}(?:\.\d{1,6})?$/),
+    leverage: z.coerce.number().min(1.1).max(20),
+    limitPrice: z.coerce.number().positive(),
+    postOnly: z.boolean().default(true),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a valid Phoenix wallet, market, side, collateral, leverage and limit price." });
+  try {
+    const trader = await getPhoenixTraderState(parsed.data.walletAddress, 0);
+    if (!trader.hasTraderAccount) {
+      return res.status(409).json({ error: "This wallet has no Phoenix trader account at PDA index 0. Register with Phoenix before placing orders." });
+    }
+    const result = await buildPhoenixLimitOrderTransaction(parsed.data);
+    return res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Phoenix limit-order builder error";
+    console.error("Phoenix limit-order build failed:", message);
+    return res.status(502).json({ error: "Phoenix could not prepare this limit order. No transaction was submitted.", detail: message, signingRequired: false });
   }
 });
 
