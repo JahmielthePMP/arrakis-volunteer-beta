@@ -156,6 +156,79 @@ export function parsePhoenixL2Book(payload: unknown, receivedAt: number): Observ
   }];
 }
 
+/** Parses Velocity's double-encoded DLOB L2 websocket envelope. */
+export function parseVelocityOrderbookMessage(payload: unknown, receivedAt: number): Observation<unknown>[] {
+  if (!isRecord(payload) || typeof payload.channel !== "string" || !payload.channel.startsWith("orderbook_perp_")) return [];
+  let data: unknown = payload.data;
+  if (typeof data === "string") {
+    try { data = JSON.parse(data); } catch { return []; }
+  }
+  if (!isRecord(data) || typeof data.marketName !== "string") return [];
+  const marketName = data.marketName.trim().toUpperCase();
+  const identity: FeedIdentity = { venue: "velocity", network: "mainnet", instrumentId: marketName, feed: "book" };
+  const slotValue = strictNumeric(data.slot);
+  const slot = slotValue !== null && Number.isSafeInteger(slotValue) && slotValue >= 0 ? slotValue : null;
+  const timestamp = strictNumeric(data.ts);
+  const source: SourceMetadata = {
+    venueSymbol: marketName,
+    source: "ws:velocity-dlob",
+    sourceTimestamp: timestamp !== null && timestamp > 0 ? timestamp : null,
+    receivedAt,
+    sequence: null,
+    slot,
+    freshnessBasis: slot === null ? "receipt_time" : "slot",
+  };
+  const parseSide = (rows: unknown): Array<{ price: number; size: number; sources: Record<string, number> }> | null => {
+    if (!Array.isArray(rows)) return null;
+    const levels: Array<{ price: number; size: number; sources: Record<string, number> }> = [];
+    for (const raw of rows) {
+      if (!isRecord(raw)) return null;
+      const rawPrice = strictNumeric(raw.price);
+      const rawSize = strictNumeric(raw.size);
+      if (rawPrice === null || rawSize === null || rawPrice <= 0 || rawSize < 0) return null;
+      const sourcesRaw = isRecord(raw.sources) ? raw.sources : {};
+      const sources: Record<string, number> = {};
+      for (const [key, value] of Object.entries(sourcesRaw)) {
+        const amount = strictNumeric(value);
+        if (amount !== null) sources[key] = amount / 1_000_000_000;
+      }
+      levels.push({ price: rawPrice / 1_000_000, size: rawSize / 1_000_000_000, sources });
+    }
+    return levels;
+  };
+  const bids = parseSide(data.bids);
+  const asks = parseSide(data.asks);
+  if (!bids || !asks) return [unavailableObservation(identity, source, "invalid_value")];
+  bids.sort((a, b) => b.price - a.price);
+  asks.sort((a, b) => a.price - b.price);
+  const bestBid = bids[0]?.price ?? null;
+  const bestAsk = asks[0]?.price ?? null;
+  const spreadBps = bestBid !== null && bestAsk !== null && bestAsk > bestBid
+    ? ((bestAsk - bestBid) / ((bestAsk + bestBid) / 2)) * 10_000
+    : null;
+  const markRaw = strictNumeric(data.markPrice);
+  const oracleRaw = strictNumeric(data.oracle);
+  return [{
+    identity,
+    value: {
+      marketName,
+      marketIndex: strictNumeric(data.marketIndex),
+      bids,
+      asks,
+      bestBid,
+      bestAsk,
+      spreadBps,
+      markPrice: markRaw === null ? null : markRaw / 1_000_000,
+      oraclePrice: oracleRaw === null ? null : oracleRaw / 1_000_000,
+      slot,
+      timestamp,
+      source: "Velocity DLOB",
+    },
+    reason: "ok",
+    meta: source,
+  }];
+}
+
 export function parsePhoenixMessage(payload: unknown, receivedAt: number): Observation<unknown>[] {
   return [
     ...parsePhoenixMarketStatsV2(payload, receivedAt),
