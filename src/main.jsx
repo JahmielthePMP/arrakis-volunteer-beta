@@ -1848,12 +1848,13 @@ function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
     try {
       const binary = atob(preview.serializedTxBase64);
       const transaction = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-      const result = await signingFeature.signAndSendTransaction({
+      const outputs = await signingFeature.signAndSendTransaction({
         account: solanaWallet.account,
         chain: "solana:mainnet",
         transaction,
         options: { commitment: "confirmed" },
       });
+      const result = Array.isArray(outputs) ? outputs[0] : outputs;
       const rawSignature = result?.signature;
       const signature = typeof rawSignature === "string"
         ? rawSignature
