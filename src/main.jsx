@@ -1751,6 +1751,135 @@ function PhoenixTraderPanel({ walletAddress }) {
   );
 }
 
+function PhoenixLimitOrderTicket({ solanaWallet, selectedMarket, onSubmitted = () => {} }) {
+  const [asset, setAsset] = useState(selectedMarket?.asset || "SOL");
+  const [side, setSide] = useState("long");
+  const [collateral, setCollateral] = useState("25");
+  const [leverage, setLeverage] = useState("2");
+  const [limitPrice, setLimitPrice] = useState(selectedMarket?.markPrice ? String(selectedMarket.markPrice) : "");
+  const [postOnly, setPostOnly] = useState(true);
+  const [preview, setPreview] = useState(null);
+  const [status, setStatus] = useState("Connect a Wallet Standard Solana wallet to place Phoenix limit orders.");
+  const [busy, setBusy] = useState(false);
+  const walletAddress = solanaWallet?.address || "";
+  const signingFeature = solanaWallet?.wallet?.features?.["solana:signAndSendTransaction"];
+  const canSign = Boolean(walletAddress && solanaWallet?.account && signingFeature?.signAndSendTransaction);
+
+  useEffect(() => {
+    if (selectedMarket?.asset) {
+      setAsset(selectedMarket.asset);
+      setLimitPrice((current) => current || (selectedMarket.markPrice ? String(selectedMarket.markPrice) : ""));
+    }
+  }, [selectedMarket?.asset]);
+
+  async function buildPreview() {
+    if (!walletAddress) {
+      setStatus("Connect a Solana mainnet wallet first.");
+      return;
+    }
+    setBusy(true);
+    setPreview(null);
+    setStatus("Building Phoenix limit-order transaction…");
+    try {
+      const response = await apiFetch(`${API_BASE}/api/solana/phoenix/limit-order`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ walletAddress, asset, side, collateralUsdc: collateral, leverage: Number(leverage), limitPrice: Number(limitPrice), postOnly }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || "Phoenix could not prepare this order.");
+      setPreview(payload);
+      setStatus("Limit-order transaction prepared · no funds moved.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not prepare Phoenix limit order.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signAndSubmit() {
+    if (!preview?.serializedTxBase64 || !canSign) return;
+    setBusy(true);
+    setStatus("Waiting for wallet approval…");
+    try {
+      const binary = atob(preview.serializedTxBase64);
+      const transaction = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+      const outputs = await signingFeature.signAndSendTransaction({
+        account: solanaWallet.account,
+        chain: "solana:mainnet",
+        transaction,
+        options: { commitment: "confirmed" },
+      });
+      const result = Array.isArray(outputs) ? outputs[0] : outputs;
+      const rawSignature = result?.signature;
+      const signature = typeof rawSignature === "string" ? rawSignature : rawSignature ? encodeSolanaBase58(rawSignature) : "";
+      if (!signature) throw new Error("The wallet did not return a transaction signature.");
+      setPreview(null);
+      setStatus(`Phoenix limit order submitted · ${signature}`);
+      onSubmitted(signature);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "The wallet did not submit the Phoenix order.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel" style={{ marginTop: 16, padding: 16 }}>
+      <div className="sandbox-section-heading">
+        <div><div className="eyebrow">PHOENIX · LIVE MAINNET</div><h3>Place limit order</h3></div>
+        <span className="sandbox-muted-pill">{postOnly ? "Post-only · maker" : "May take liquidity"}</span>
+      </div>
+      <div className="trade-ticket-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(130px,1fr))", gap: 10 }}>
+        <label className="field-label">Market
+          <select value={asset} onChange={(event) => { setAsset(event.target.value); setPreview(null); }}>
+            <option value="SOL">SOL-PERP</option><option value="BTC">BTC-PERP</option><option value="ETH">ETH-PERP</option>
+          </select>
+        </label>
+        <label className="field-label">Side
+          <select value={side} onChange={(event) => { setSide(event.target.value); setPreview(null); }}>
+            <option value="long">Buy / Long</option><option value="short">Sell / Short</option>
+          </select>
+        </label>
+        <label className="field-label">Limit price · USD
+          <input type="number" min="0.000001" step="0.01" value={limitPrice} onChange={(event) => { setLimitPrice(event.target.value); setPreview(null); }} placeholder="Limit price" />
+        </label>
+        <label className="field-label">Collateral · USDC
+          <input type="number" min="1" max="10000" step="0.01" value={collateral} onChange={(event) => { setCollateral(event.target.value); setPreview(null); }} />
+        </label>
+        <label className="field-label">Leverage
+          <select value={leverage} onChange={(event) => { setLeverage(event.target.value); setPreview(null); }}>
+            {["1.5", "2", "3", "5", "10", "20"].map((value) => <option key={value} value={value}>{value}x</option>)}
+          </select>
+        </label>
+        <label className="field-label" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <input type="checkbox" checked={postOnly} onChange={(event) => { setPostOnly(event.target.checked); setPreview(null); }} /> Post-only
+        </label>
+      </div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+        <button type="button" className="button button-secondary" disabled={!walletAddress || busy || !limitPrice} onClick={buildPreview}>{busy ? "Working…" : "Preview limit order"}</button>
+        <button type="button" className="button button-primary" disabled={!canSign || !preview || busy} onClick={signAndSubmit}>{busy ? "Waiting…" : "Sign & submit in wallet"}</button>
+      </div>
+      {preview && (
+        <div style={{ marginTop: 14, padding: 12, border: "1px solid var(--sandbox-line)", borderRadius: 10 }}>
+          <strong>{preview.side.toUpperCase()} {preview.symbol} · limit {usd(preview.limitPrice)}</strong>
+          <div className="sandbox-stats-grid" style={{ marginTop: 10 }}>
+            <div><span className="muted tiny">Quantity</span><strong>{tokenAmount(preview.quantity)}</strong></div>
+            <div><span className="muted tiny">Notional</span><strong>{usd(preview.notionalUsd)}</strong></div>
+            <div><span className="muted tiny">Collateral</span><strong>{usd(Number(preview.collateralUsdc))}</strong></div>
+            <div><span className="muted tiny">Leverage</span><strong>{money(preview.leverage, 2)}x</strong></div>
+            <div><span className="muted tiny">Transaction size</span><strong>{preview.transactionSizeBytes} bytes</strong></div>
+            <div><span className="muted tiny">Post-only</span><strong>{preview.postOnly ? "Yes" : "No"}</strong></div>
+          </div>
+        </div>
+      )}
+      <p className="sandbox-footnote" role="status" aria-live="polite">{status}</p>
+      <p className="sandbox-footnote">This creates a real Phoenix Solana mainnet limit order. It transfers the requested USDC collateral from the Phoenix cross-margin account to the isolated position. Nothing is submitted until you approve the transaction in your wallet. Confirm price, quantity, collateral and leverage before signing.</p>
+      {!canSign && walletAddress && <p className="sandbox-footnote">Your connected wallet is read-only here. Reconnect using a Wallet Standard-compatible Solana wallet to sign Phoenix orders.</p>}
+    </section>
+  );
+}
+
 function PhoenixPerpsWorkspace({ solanaWallet }) {
   const [markets, setMarkets] = useState([]);
   const [selectedSymbol, setSelectedSymbol] = useState("");
