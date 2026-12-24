@@ -14,6 +14,9 @@ import {
   ManagedPerpFeed,
   parseDydxTradesMessage,
   parseHyperliquidActiveAssetCtx,
+  phoenixL2BookSubscription,
+  phoenixMarketStatsSubscription,
+  parsePhoenixMessage,
   WebSocketFeedTransport,
   type FeedNetwork,
 } from "./venue-feeds.js";
@@ -23,8 +26,10 @@ export const HYPERLIQUID_WS_URL: Record<FeedNetwork, string> = {
   testnet: "wss://api.hyperliquid-testnet.xyz/ws",
 };
 
+export const PHOENIX_WS_URL = "wss://perp-api.phoenix.trade/v1/ws";
+
 export interface LiveFeedSpec {
-  venue: "hyperliquid" | "dydx";
+  venue: "hyperliquid" | "dydx" | "phoenix";
   network: FeedNetwork;
   /** Venue market identifier for the subscription: a coin for Hyperliquid, a ticker for dYdX. */
   market: string;
@@ -143,5 +148,21 @@ export function buildLiveFeeds(
       });
     }
   }
+  // Phoenix uses one socket for the batched market-stats stream and the three
+  // major-asset L2 books. The official protocol confirms these subscriptions.
+  const phoenixSubscriptions = [
+    phoenixMarketStatsSubscription(["BTC", "ETH", "SOL"]),
+    phoenixL2BookSubscription("BTC"),
+    phoenixL2BookSubscription("ETH"),
+    phoenixL2BookSubscription("SOL"),
+  ];
+  supervisor.add({
+    venue: "phoenix",
+    network: "mainnet",
+    market: "BTC,ETH,SOL",
+    transport: new WebSocketFeedTransport(PHOENIX_WS_URL, phoenixSubscriptions, clock),
+    parse: (payload, receivedAt) => parsePhoenixMessage(payload, receivedAt),
+  });
+
   return supervisor;
 }
