@@ -164,9 +164,12 @@ export async function getVelocityPerpsOrderBook(asset: string, depth = 20) {
     depth: String(Math.min(Math.max(Math.trunc(depth), 1), 100)),
     includeIndicative: "true",
   });
-  const payload = await velocityGet<Record<string, unknown>>(
-    `https://dlob.velocity.exchange/l2?${query}`,
-  );
+  const response = await fetch(`https://dlob.velocity.exchange/l2?${query}`, {
+    headers: { accept: "application/json" },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`Velocity DLOB returned HTTP ${response.status}.`);
+  const payload = await response.json() as Record<string, unknown>;
   const parseSide = (rows: unknown): Array<{ price: number; size: number; sources: Record<string, number> }> => {
     if (!Array.isArray(rows)) return [];
     return rows.flatMap((value) => {
