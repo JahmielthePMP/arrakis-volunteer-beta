@@ -1866,3 +1866,24 @@ input[type="number"] {
     flex: 1 1 100%;
   }
 }
+
+
+/* Responsive controls for the expanded multi-venue terminal. */
+.chart-heading { flex-wrap: wrap; gap: 12px; }
+.chart-heading > div:last-child { max-width: 100%; }
+.chart-heading .timeframes { flex-wrap: wrap; justify-content: flex-end; }
+.arrakis-wallet-control { min-width: 0; max-width: 340px; }
+.arrakis-wallet-control .muted.tiny { max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sandbox-market-search input { box-sizing: border-box; }
+@media (max-width: 900px) {
+  .arrakis-wallet-control .muted.tiny { display: none; }
+  .arrakis-wallet-control { max-width: none; }
+  .sandbox-market-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .arrakis-wallet-control .button { padding: 8px 9px; font-size: 10px; }
+  .topbar-right { gap: 7px; }
+  .chart-heading .timeframes { justify-content: flex-start; }
+  .timeframe { padding: 5px 6px; font-size: 9px; }
+  .sandbox-market-tabs { grid-template-columns: minmax(0, 1fr); }
+}
