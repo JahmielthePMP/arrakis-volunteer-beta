@@ -24,6 +24,13 @@ function finiteOrNull(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+// Jupiter position/account USD fields are raw integers with six decimals;
+// market-stats prices are already human-readable decimal strings.
+function rawUsdOrNull(value: unknown): number | null {
+  const parsed = finiteOrNull(value);
+  return parsed === null ? null : parsed / 1_000_000;
+}
+
 export async function getJupiterPerpsMarketStats() {
   const results = await Promise.allSettled(
     JUPITER_PERPS_MARKETS.map(async (market) => {
@@ -69,12 +76,12 @@ export async function getJupiterPerpsPositions(walletAddress: string) {
     asset: typeof row.asset === "string" ? row.asset : "UNKNOWN",
     side: typeof row.side === "string" ? row.side : "unknown",
     positionPubkey: typeof row.positionPubkey === "string" ? row.positionPubkey : null,
-    sizeUsd: finiteOrNull(row.sizeUsd),
-    collateralUsd: finiteOrNull(row.collateralUsd),
-    entryPriceUsd: finiteOrNull(row.entryPriceUsd),
-    markPriceUsd: finiteOrNull(row.markPriceUsd),
-    liquidationPriceUsd: finiteOrNull(row.liquidationPriceUsd),
-    pnlAfterFeesUsd: finiteOrNull(row.pnlAfterFeesUsd),
+    sizeUsd: rawUsdOrNull(row.sizeUsd),
+    collateralUsd: rawUsdOrNull(row.collateralUsd),
+    entryPriceUsd: rawUsdOrNull(row.entryPriceUsd),
+    markPriceUsd: rawUsdOrNull(row.markPriceUsd),
+    liquidationPriceUsd: rawUsdOrNull(row.liquidationPriceUsd),
+    pnlAfterFeesUsd: rawUsdOrNull(row.pnlAfterFeesUsd),
     leverage: finiteOrNull(row.leverage),
     createdTime: finiteOrNull(row.createdTime),
     updatedTime: finiteOrNull(row.updatedTime),
