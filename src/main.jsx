@@ -87,6 +87,7 @@ function TokenIcon({ asset, size = 32 }) {
       <path d="M18 25.1v6.1L26.8 20Z" fill="#70798A" />
     </svg>
   )
+  if (token === 'BTC') return (<svg {...common}><circle cx="18" cy="18" r="18" fill="#F7931A" /><text x="18" y="24" textAnchor="middle" fontSize="21" fontWeight="700" fill="#fff">₿</text></svg>)
   if (token === 'SOL') return (
     <svg {...common}>
       <circle cx="18" cy="18" r="18" fill="#101113" />
@@ -1311,7 +1312,7 @@ function Overview({ account, prices, onNavigate, valuation = null }) {
 
       <section className="panel sandbox-orders-panel">
         <div className="sandbox-section-heading"><div><div className="eyebrow">ACCOUNT SNAPSHOT</div><h2>Test balances</h2></div><button type="button" className="button button-secondary" onClick={() => onNavigate('portfolio')}>Open Portfolio</button></div>
-        <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Asset</th><th>Available test balance</th><th>Reference price</th><th>Approx. value</th></tr></thead><tbody>{['USDC', 'ETH', 'SOL', 'BNB'].map((asset) => <tr key={asset}><td><span className="sandbox-asset-cell"><TokenIcon asset={asset} size={24} /><strong>{asset}</strong></span></td><td>{tokenAmount(account.balances[asset] || 0)}</td><td>{usd(prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0))}</td><td>{usd(Number(account.balances[asset] || 0) * Number(prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0)))}</td></tr>)}</tbody></table></div>
+        <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Asset</th><th>Available test balance</th><th>Reference price</th><th>Approx. value</th></tr></thead><tbody>{['USDC', 'BTC', 'ETH', 'SOL', 'BNB'].map((asset) => <tr key={asset}><td><span className="sandbox-asset-cell"><TokenIcon asset={asset} size={24} /><strong>{asset}</strong></span></td><td>{tokenAmount(account.balances[asset] || 0)}</td><td>{usd(prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0))}</td><td>{usd(Number(account.balances[asset] || 0) * Number(prices[asset]?.price ?? (asset === 'USDC' ? 1 : 0)))}</td></tr>)}</tbody></table></div>
         {positions.length > 0 && <p className="sandbox-footnote">Unrealized position PnL: {unrealized == null ? <strong>Incomplete valuation</strong> : <strong className={unrealized >= 0 ? 'positive' : 'negative'}>{unrealized >= 0 ? '+' : ''}{usd(unrealized)}</strong>}. Open positions are managed under Portfolio or Trade.</p>}
       </section>
 
@@ -1331,6 +1332,7 @@ function Overview({ account, prices, onNavigate, valuation = null }) {
 }
 
 const MARKET_ASSETS = {
+  BTC: { symbol: 'BTC', name: 'Bitcoin', pair: 'BTC/USDC', binanceSymbol: 'BTCUSDT' },
   ETH: { symbol: 'ETH', name: 'Ethereum', pair: 'ETH/USDC', binanceSymbol: 'ETHUSDT' },
   SOL: { symbol: 'SOL', name: 'Solana', pair: 'SOL/USDC', binanceSymbol: 'SOLUSDT' },
   BNB: { symbol: 'BNB', name: 'BNB', pair: 'BNB/USDC', binanceSymbol: 'BNBUSDT' },
@@ -1338,7 +1340,7 @@ const MARKET_ASSETS = {
 
 const SANDBOX_STORAGE_KEY = 'arrakis-integrated-testnet-v2' // Keep the storage key stable so existing local sandbox history is preserved.
 const SANDBOX_FEE_RATE = 0.0005
-const INITIAL_TEST_BALANCES = { USDC: 10000, ETH: 0.25, SOL: 5, BNB: 0.5 }
+const INITIAL_TEST_BALANCES = { USDC: 10000, BTC: 0, ETH: 0.25, SOL: 5, BNB: 0.5 }
 const EMPTY_ACCOUNT = () => ({
   balances: { ...INITIAL_TEST_BALANCES },
   positions: [],
@@ -1489,7 +1491,7 @@ function AccountBalanceStrip({ account, prices, onClaimFunds, confirmed = true, 
           <span className="muted tiny" title={equityDetail}>{equityDetail}</span>
         </div>
         <div className="sandbox-balance-items">
-          {['USDC', 'ETH', 'SOL', 'BNB'].map((asset) => (
+          {['USDC', 'BTC', 'ETH', 'SOL', 'BNB'].map((asset) => (
             <div className="sandbox-balance-item" key={asset}>
               <span className="sandbox-balance-asset"><TokenIcon asset={asset} size={22} />{asset}</span>
               <strong>{hide(tokenAmount(account.balances[asset] || 0))}</strong>
@@ -1904,7 +1906,7 @@ function AssistantConsole({ account, prices, priceStatus, data, accountConfirmed
     const context = {
       mode: 'ARRAKIS sandbox is the only trading mode in this release. Orders, positions, swaps and test balances are simulated in the authenticated server-side tester account. Market prices are public reference data. The assistant is read-only and must not place orders.',
       priceStatus,
-      marketReferences: Object.fromEntries(['ETH', 'SOL', 'BNB'].map((asset) => [asset, prices[asset] || null])),
+      marketReferences: Object.fromEntries(['BTC', 'ETH', 'SOL', 'BNB'].map((asset) => [asset, prices[asset] || null])),
       adapterMetrics: {
         marketPrice: data?.marketPrice ?? null,
         marketStatus: data?.marketStatus ?? 'unknown',
@@ -2004,7 +2006,7 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate, a
   }
   const config = configs[page] || configs.overview
   const equity = valuation?.status === 'complete' ? valuation.equity : null
-  const assets = ['USDC', 'ETH', 'SOL', 'BNB']
+  const assets = ['USDC', 'BTC', 'ETH', 'SOL', 'BNB']
   const pending = account.orders.filter((order) => order.status === 'OPEN')
 
   async function executeSwap(event) {
