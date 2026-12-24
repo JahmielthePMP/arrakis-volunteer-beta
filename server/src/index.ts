@@ -2934,7 +2934,7 @@ app.get("/api/solana/markets", async (_req, res) => {
     phoenixFeed: phoenixConnection,
     capabilities: {
       "jupiter-perps": { marketData: true, walletPositions: true, marketOrders: true, limitOrders: false, takeProfitStopLoss: true, closePosition: true, walletSignatureRequired: true },
-      phoenix: { marketData: true, orderBook: true, historicalCandles: true, walletPositions: true, openOrders: true, tradeHistory: true, orderPlacement: false, orderCancellation: false },
+      phoenix: { marketData: true, orderBook: true, historicalCandles: true, walletPositions: true, openOrders: true, tradeHistory: true, limitOrders: true, marketOrders: false, takeProfitStopLoss: true, orderCancellation: false, walletSignatureRequired: true },
       velocity: { marketData: true, oraclePrice: true, orderBook: false, walletPositions: false, execution: false },
     },
     partial: Object.values(venues).some((status) => status !== "available"),
