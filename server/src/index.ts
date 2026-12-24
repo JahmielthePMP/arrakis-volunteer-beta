@@ -15,7 +15,7 @@ import { buildJupiterPerpsClosePosition, buildJupiterPerpsOpenPosition, getJupit
 import { buildPhoenixLimitOrderTransaction, buildPhoenixTraderRegistration, getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook, getPhoenixTraderState, getPhoenixTradeHistory } from "./phoenix-perps.js";
 import { getVelocityPerpsCandles, getVelocityPerpsMarkets, getVelocityPerpsOrderBook, getVelocityPerpsTrades } from "./velocity-perps.js";
 import { getPacificaAccountData, getPacificaCandles, getPacificaMarkets, getPacificaOrderBook, getPacificaRecentTrades } from "./pacifica-perps.js";
-import { preparePacificaAction, submitPacificaAction, type PacificaOperationType } from "./pacifica-signing.js";
+import { PacificaSubmissionUncertainError, preparePacificaAction, submitPacificaAction, type PacificaOperationType } from "./pacifica-signing.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
 import { createPerpHistoryRegistry, findHistoryConnector } from "./venue-connectors.js";
@@ -3090,7 +3090,10 @@ app.post("/api/solana/pacifica/submit", async (req, res) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown Pacifica submission error";
     console.error("Pacifica signed action failed:", message);
-    return res.status(502).json({ error: message, submitted: false });
+    if (error instanceof PacificaSubmissionUncertainError) {
+      return res.status(503).json({ error: message, outcomeUncertain: true, submitted: null });
+    }
+    return res.status(502).json({ error: message, outcomeUncertain: false, submitted: false });
   }
 });
 
