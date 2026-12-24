@@ -1819,11 +1819,11 @@ function PhoenixTraderPanel({ solanaWallet, refreshNonce = 0, onRefresh = () => 
             <div><span className="muted tiny">Risk tier</span><strong>{margin.riskTier || "—"}</strong></div>
           </div> : <p className="muted small">Phoenix account exists, but margin calculations are currently unavailable.</p>}
           <div className="sandbox-section-heading"><div><div className="eyebrow">LIVE POSITIONS</div><h4>{positions.length} open position(s)</h4></div></div>
-          {positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Base lots</th><th>Entry</th><th>Funding</th><th>TP / SL</th><th>Subaccount</th></tr></thead>
+          {positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Base lots</th><th>Entry</th><th>Funding</th><th>TP / SL</th><th>Liquidation</th><th>Subaccount</th></tr></thead>
             <tbody>{positions.map((position) => <tr key={`${position.subaccountIndex}-${position.symbol}`}>
               <td>{position.symbol}</td><td className={Number(position.basePositionLots) > 0 ? "positive" : "negative"}>{Number(position.basePositionLots) > 0 ? "LONG" : "SHORT"}</td>
               <td>{position.basePositionLots}</td><td>{position.entryPriceUsd == null ? "—" : usd(Number(position.entryPriceUsd))}</td>
-              <td>{position.unsettledFundingQuoteLots ?? "—"}</td><td>{(position.takeProfitTriggers?.length || 0) + (position.stopLossTriggers?.length || 0) + (position.conditionalTakeProfitTriggers?.length || 0) + (position.conditionalStopLossTriggers?.length || 0)}</td><td>{position.subaccountIndex ?? 0}</td>
+              <td>{position.unsettledFundingQuoteLots ?? "—"}</td><td>{(position.takeProfitTriggers?.length || 0) + (position.stopLossTriggers?.length || 0) + (position.conditionalTakeProfitTriggers?.length || 0) + (position.conditionalStopLossTriggers?.length || 0)}</td><td>{position.risk?.liquidationPrice == null || Number(position.risk.liquidationPrice) <= 0 ? "—" : usd(Number(position.risk.liquidationPrice))}</td><td>{position.subaccountIndex ?? 0}</td>
             </tr>)}</tbody></table></div> : <p className="muted small">No open Phoenix positions.</p>}
           <div className="sandbox-section-heading" style={{ marginTop: 14 }}><div><div className="eyebrow">ACTIVE ORDERS</div><h4>{orders.length} open order(s)</h4></div></div>
           {orders.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Type</th><th>Limit price</th><th>Remaining lots</th><th>Reduce only</th></tr></thead>
