@@ -2,7 +2,19 @@ import { createPublicKey, randomUUID, verify as verifySignature } from "node:cry
 import { z } from "zod";
 
 const PACIFICA_API = "https://api.pacifica.fi/api/v1";
+const REQUEST_TIMEOUT_MS = 12_000;
 const PACIFICA_EXPIRY_WINDOW_MS = 30_000;
+
+function objectValue(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function finiteOrNull(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  if (typeof value === "string" && value.trim() === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
 const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const BASE58_MAP = new Map([...BASE58].map((character, index) => [character, index]));
 
@@ -52,6 +64,11 @@ const schemas = {
     order_id: z.number().int().positive().optional(),
     client_order_id: z.string().uuid().optional(),
   }).strict().refine((data) => data.order_id !== undefined || data.client_order_id !== undefined, "Provide order_id or client_order_id."),
+  cancel_stop_order: z.object({
+    symbol: z.enum(["BTC", "ETH", "SOL"]),
+    order_id: z.number().int().positive().optional(),
+    client_order_id: z.string().uuid().optional(),
+  }).strict().refine((data) => data.order_id !== undefined || data.client_order_id !== undefined, "Provide order_id or client_order_id."),
   cancel_all_orders: z.object({
     symbol: z.enum(["BTC", "ETH", "SOL"]).optional(),
   }).strict(),
@@ -78,6 +95,7 @@ const endpoints: Record<PacificaOperationType, string> = {
   create_market_order: "/orders/create_market",
   create_stop_order: "/orders/stop/create",
   cancel_order: "/orders/cancel",
+  cancel_stop_order: "/orders/stop/cancel",
   cancel_all_orders: "/orders/cancel_all",
   set_position_tpsl: "/positions/tpsl",
   update_leverage: "/account/leverage",
