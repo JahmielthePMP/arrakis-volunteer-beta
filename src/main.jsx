@@ -2565,8 +2565,16 @@ function PacificaPerpsWorkspace({ solanaWallet }) {
           setBookStatus("REST snapshot · WebSocket reconnecting");
         }
         if (payload.trades?.health === "live" && payload.trades.value?.trades) {
-          setTrades(payload.trades.value.trades);
-          setTradesStatus(`${payload.trades.value.count || payload.trades.value.trades.length} live trades`);
+          const incomingTrades = payload.trades.value.trades;
+          setTrades((current) => {
+            const merged = new Map();
+            for (const trade of [...current, ...incomingTrades]) {
+              const key = trade.id ?? `${trade.timestamp || trade.createdAt}-${trade.price}-${trade.amount}`;
+              merged.set(String(key), trade);
+            }
+            return [...merged.values()].sort((a, b) => Number(b.timestamp || b.createdAt || 0) - Number(a.timestamp || a.createdAt || 0)).slice(0, 20);
+          });
+          setTradesStatus("Live WebSocket trades");
         } else if (Date.now() - lastTradesRestRef.current > 10000) {
           lastTradesRestRef.current = Date.now();
           const tradeResponse = await apiFetch(`${API_BASE}/api/solana/pacifica/trades?${new URLSearchParams({ market: selectedAsset })}`, { cache: "no-store" });
