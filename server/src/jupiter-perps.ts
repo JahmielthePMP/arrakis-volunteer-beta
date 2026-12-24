@@ -172,3 +172,56 @@ export async function buildJupiterPerpsOpenPosition(input: JupiterOpenPositionIn
     note: "Unsigned mainnet transaction only. The connected wallet must explicitly sign and submit it.",
   };
 }
+
+
+export async function buildJupiterPerpsClosePosition(walletAddress: string, positionPubkey: string) {
+  const response = await fetch(`${JUPITER_PERPS_API}/positions/decrease`, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({
+      entirePosition: true,
+      maxSlippageBps: "100",
+      positionPubkey,
+      receiveToken: "USDC",
+    }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  const payload = objectValue(await response.json().catch(() => ({})));
+  if (!response.ok) {
+    const detail = typeof payload.error === "string" ? payload.error : `HTTP ${response.status}`;
+    throw new Error(`Jupiter could not build the close transaction: ${detail}`);
+  }
+  if (typeof payload.serializedTxBase64 !== "string" || !payload.serializedTxBase64) {
+    throw new Error("Jupiter did not return a serialized close transaction.");
+  }
+  const quote = objectValue(payload.quote);
+  return {
+    venue: "jupiter-perps",
+    network: "mainnet",
+    chain: "solana",
+    walletAddress,
+    positionPubkey,
+    action: "close_entire_position",
+    receiveToken: "USDC",
+    maxSlippageBps: 100,
+    quote: {
+      side: typeof quote.side === "string" ? quote.side : null,
+      leverage: finiteOrNull(quote.leverage),
+      positionSizeUsd: rawUsdOrNull(quote.positionSizeUsd),
+      positionCollateralUsd: rawUsdOrNull(quote.positionCollateralUsd),
+      collateralUsdDelta: rawUsdOrNull(quote.collateralUsdDelta),
+      liquidationPriceUsd: rawUsdOrNull(quote.liquidationPriceUsd),
+      closeFeeUsd: rawUsdOrNull(quote.closeFeeUsd),
+      totalFeeUsd: rawUsdOrNull(quote.totalFeeUsd),
+      priceImpactFeeBps: finiteOrNull(quote.priceImpactFeeBps),
+      priceImpactFeeUsd: rawUsdOrNull(quote.priceImpactFeeUsd),
+      pnlAfterFeesUsd: rawUsdOrNull(quote.pnlAfterFeesUsd),
+      transferAmountUsd: rawUsdOrNull(quote.transferAmountUsd),
+    },
+    serializedTxBase64: payload.serializedTxBase64,
+    txMetadata: objectValue(payload.txMetadata),
+    signingRequired: true,
+    executionEnabled: false,
+    note: "Unsigned mainnet close transaction only. The connected wallet must explicitly sign and submit it.",
+  };
+}
