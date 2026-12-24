@@ -1770,6 +1770,7 @@ function PhoenixTraderPanel({ solanaWallet, refreshNonce = 0, onRefresh = () => 
   const [status, setStatus] = useState("Connect a Solana wallet to load Phoenix account state.");
   useEffect(() => {
     let cancelled = false;
+    let loading = false;
     if (!walletAddress) {
       setState(null);
       setStatus("Connect a Solana wallet to load Phoenix account state.");
@@ -2648,6 +2649,8 @@ function PacificaPerpsWorkspace({ solanaWallet }) {
       return undefined;
     }
     async function loadAccount() {
+      if (loading) return;
+      loading = true;
       try {
         const query = new URLSearchParams({ walletAddress });
         const response = await apiFetch(`${API_BASE}/api/solana/pacifica/account?${query}`, { cache: "no-store" });
@@ -2658,6 +2661,8 @@ function PacificaPerpsWorkspace({ solanaWallet }) {
         setAccountStatus(payload.partial ? "Account loaded · partial history" : "Account synced");
       } catch (error) {
         if (!cancelled) setAccountStatus(error instanceof Error ? error.message : "Pacifica account data unavailable.");
+      } finally {
+        loading = false;
       }
     }
     loadAccount();
