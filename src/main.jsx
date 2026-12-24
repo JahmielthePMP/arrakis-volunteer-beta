@@ -1546,7 +1546,97 @@ function OrderBookPanel({ asset }) {
   )
 }
 
-function TradePage({ account, setAccount, prices, priceStatus, valuation = null }) {
+function JupiterPerpsWorkspace({ walletAddress }) {
+  const [markets, setMarkets] = useState([]);
+  const [marketStatus, setMarketStatus] = useState("Loading Jupiter Perps markets…");
+  const [positions, setPositions] = useState([]);
+  const [positionsStatus, setPositionsStatus] = useState("Connect a Solana wallet to load its Jupiter positions.");
+  const [updatedAt, setUpdatedAt] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadMarkets() {
+      try {
+        const response = await apiFetch(`${API_BASE}/api/solana/jupiter/markets`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Jupiter Perps market request failed.");
+        if (cancelled) return;
+        setMarkets(Array.isArray(payload.markets) ? payload.markets : []);
+        setMarketStatus(payload.errors?.length ? `Partial data · ${payload.errors.join(" · ")}` : "Jupiter Perps · Solana mainnet");
+        setUpdatedAt(new Date());
+      } catch (error) {
+        if (!cancelled) setMarketStatus(error instanceof Error ? error.message : "Jupiter Perps data unavailable.");
+      }
+    }
+    loadMarkets();
+    const timer = setInterval(loadMarkets, 30000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!walletAddress) {
+      setPositions([]);
+      setPositionsStatus("Connect a Solana wallet to load its Jupiter positions.");
+      return undefined;
+    }
+    async function loadPositions() {
+      try {
+        const query = new URLSearchParams({ walletAddress });
+        const response = await apiFetch(`${API_BASE}/api/solana/jupiter/positions?${query}`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Could not load Jupiter positions.");
+        if (cancelled) return;
+        setPositions(Array.isArray(payload.positions) ? payload.positions : []);
+        setPositionsStatus(`Wallet positions · ${payload.count ?? 0} open`);
+      } catch (error) {
+        if (!cancelled) setPositionsStatus(error instanceof Error ? error.message : "Wallet positions unavailable.");
+      }
+    }
+    loadPositions();
+    const timer = setInterval(loadPositions, 30000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [walletAddress]);
+
+  return (
+    <section className="panel sandbox-orders-panel" style={{ marginBottom: 18 }}>
+      <div className="sandbox-section-heading">
+        <div><div className="eyebrow">SOLANA-NATIVE PERPETUALS</div><h2>Jupiter Perps</h2></div>
+        <span className="sandbox-muted-pill">{marketStatus}</span>
+      </div>
+      <div className="sandbox-home-markets">
+        {markets.map((market) => (
+          <article className="sandbox-home-market" key={market.mint} style={{ cursor: "default" }}>
+            <TokenIcon asset={market.asset} size={32} />
+            <span className="sandbox-market-tab-copy"><strong>{market.asset}-PERP</strong><span>Jupiter · Solana mainnet</span></span>
+            <span className="sandbox-market-tab-price">{market.price == null ? "—" : usd(market.price)}<small className={Number(market.priceChange24h) >= 0 ? "positive" : "negative"}>{market.priceChange24h == null ? "24h unavailable" : `${Number(market.priceChange24h) >= 0 ? "+" : ""}${money(market.priceChange24h, 2)}% · 24h`}</small></span>
+            <span className="muted tiny">Vol {market.volume24h == null ? "—" : usd(market.volume24h)}</span>
+          </article>
+        ))}
+        {!markets.length && <p className="muted small">{marketStatus}</p>}
+      </div>
+      <div className="sandbox-section-heading" style={{ marginTop: 18 }}>
+        <div><div className="eyebrow">CONNECTED WALLET</div><h3>Jupiter positions</h3></div>
+        <span className="sandbox-muted-pill">{positionsStatus}</span>
+      </div>
+      {walletAddress && positions.length > 0 ? (
+        <div className="sandbox-table-wrap">
+          <table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Mark</th><th>Liquidation</th><th>Leverage</th><th>Net PnL</th></tr></thead>
+            <tbody>{positions.map((position) => <tr key={position.positionPubkey || `${position.asset}-${position.side}`}>
+              <td>{position.asset}-PERP</td><td className={position.side === "long" ? "positive" : "negative"}>{position.side}</td>
+              <td>{position.sizeUsd == null ? "—" : usd(position.sizeUsd)}</td><td>{position.entryPriceUsd == null ? "—" : usd(position.entryPriceUsd)}</td>
+              <td>{position.markPriceUsd == null ? "—" : usd(position.markPriceUsd)}</td><td>{position.liquidationPriceUsd == null ? "—" : usd(position.liquidationPriceUsd)}</td>
+              <td>{position.leverage == null ? "—" : `${money(position.leverage, 2)}x`}</td><td className={Number(position.pnlAfterFeesUsd) >= 0 ? "positive" : "negative"}>{position.pnlAfterFeesUsd == null ? "—" : usd(position.pnlAfterFeesUsd)}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      ) : <p className="muted small">{walletAddress ? positionsStatus : "Connect your Solana wallet above to inspect Jupiter Perps positions. This is read-only; it does not request a signature."}</p>}
+      <p className="sandbox-footnote">Market statistics and wallet positions are sourced from Jupiter Perps. This panel is read-only; no transaction is built, signed or submitted. {updatedAt ? `Updated ${updatedAt.toLocaleTimeString()}.` : ""}</p>
+    </section>
+  );
+}
+
+function TradePage({ account, setAccount, prices, priceStatus, valuation = null, solanaWalletAddress = null }) {
   const [asset, setAsset] = useState('SOL')
   const [side, setSide] = useState('LONG')
   const [orderType, setOrderType] = useState('MARKET')
@@ -1673,6 +1763,7 @@ function TradePage({ account, setAccount, prices, priceStatus, valuation = null 
       <section className="welcome-row"><div><div className="eyebrow">ARRAKIS SIMULATED EXCHANGE</div><h1>Trade<span className="accent-period">.</span></h1><p className="muted">Trade ETH, SOL and BNB perpetuals with test balances and live public reference prices.</p></div><div className="sandbox-status"><span className="sandbox-status-dot" /> ARRAKIS SANDBOX <span className="sandbox-muted-pill">{priceStatus}</span></div></section>
 
       <>
+      <JupiterPerpsWorkspace walletAddress={solanaWalletAddress} />
       <div className="sandbox-market-tabs" aria-label="Choose perpetual market">
         {Object.keys(MARKET_ASSETS).map((symbol) => <button key={symbol} type="button" className={asset === symbol ? 'sandbox-market-tab active' : 'sandbox-market-tab'} onClick={() => { setAsset(symbol); setNotice(null); setLimitPrice(String(prices[symbol]?.price || '')); setTakeProfit(''); setStopLoss(''); }}><TokenIcon asset={symbol} size={36} /><span className="sandbox-market-tab-copy"><strong>{symbol}-PERP</strong><span>{MARKET_ASSETS[symbol].name} perpetual</span></span><span className="sandbox-market-tab-price">{prices[symbol]?.price ? usd(prices[symbol].price) : '—'}<small className={Number(prices[symbol]?.change24h) >= 0 ? 'positive' : 'negative'}>{prices[symbol] ? `${Number(prices[symbol].change24h) >= 0 ? '+' : ''}${money(prices[symbol].change24h, 2)}%` : 'Loading'}</small></span></button>)}
       </div>
@@ -1949,7 +2040,7 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate, a
   return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>{config.title}<span className="accent-period">.</span></h1><p className="muted">{config.description}</p></div><button type="button" className="button button-primary" onClick={() => onNavigate('trade')}>Open trading terminal ↗</button></section></div>
 }
 
-function SolanaWalletControl() {
+function SolanaWalletControl({ onWalletChange = () => {} }) {
   const [wallet, setWallet] = useState(null);
   const [address, setAddress] = useState("");
   const [status, setStatus] = useState("Wallet not connected");
@@ -1974,6 +2065,7 @@ function SolanaWalletControl() {
       if (!publicKey) throw new Error("The wallet did not return a public address.");
       setWallet(provider);
       setAddress(publicKey);
+      onWalletChange(publicKey);
       setStatus("Connected · read-only");
       provider.on?.("accountChanged", (nextKey) => {
         const nextAddress = nextKey?.toString?.() || "";
@@ -1986,6 +2078,7 @@ function SolanaWalletControl() {
       provider.on?.("disconnect", () => {
         setWallet(null);
         setAddress("");
+        onWalletChange(null);
         setStatus("Wallet disconnected");
       });
     } catch (error) {
@@ -1999,6 +2092,7 @@ function SolanaWalletControl() {
     try { await wallet?.disconnect?.(); } catch { /* Local UI still clears the public session. */ }
     setWallet(null);
     setAddress("");
+    onWalletChange(null);
     setStatus("Wallet disconnected");
   }
 
@@ -2029,6 +2123,7 @@ const NAV_ITEMS = [
 
 function App() {
   const [activePage, setActivePage] = useState('overview')
+  const [solanaWalletAddress, setSolanaWalletAddress] = useState(null)
   const data = useReferenceData('dydx')
   const { prices, status: priceStatus } = useReferencePrices()
   const [account, setAccount, accountMeta] = useSandboxAccount()
@@ -2072,7 +2167,7 @@ function App() {
       <div className="app-main">
         <header className="topbar">
           <div className="breadcrumb"><span className="muted">ARRAKIS</span><span className="breadcrumb-divider">/</span><strong>{NAV_ITEMS.find((item) => item.id === activePage)?.label}</strong></div>
-          <div className="topbar-right sandbox-topbar-right"><SolanaWalletControl />
+          <div className="topbar-right sandbox-topbar-right"><SolanaWalletControl onWalletChange={setSolanaWalletAddress} />
             <span className="mode-indicator sandbox-mode-indicator"><span className="live-dot" /> SIMULATION MODE</span>
             <div className="sandbox-topbar-balance"><span className="muted tiny">SANDBOX USDC</span><strong>{accountConfirmed ? usd(account.balances.USDC || 0) : '—'}</strong></div>
 
@@ -2084,7 +2179,7 @@ function App() {
           {accountBanner && <p className="sandbox-notice error" role="status">{accountBanner}</p>}
           <AccountBalanceStrip account={account} prices={prices} onClaimFunds={claimTestFunds} confirmed={accountConfirmed} valuation={accountMeta.valuation} />
           {activePage === 'overview' && (accountConfirmed ? <Overview account={account} prices={prices} onNavigate={navigate} valuation={accountMeta.valuation} /> : <section className="panel"><p className="muted">Overview needs a confirmed server account. {accountBanner}</p></section>)}
-          {activePage === 'trade' && (accountConfirmed ? <TradePage account={account} setAccount={setAccount} prices={prices} priceStatus={priceStatus} valuation={accountMeta.valuation} /> : <section className="panel"><p className="muted">Trading is paused until the server account is confirmed. {accountBanner}</p></section>)}
+          {activePage === 'trade' && (accountConfirmed ? <TradePage account={account} setAccount={setAccount} prices={prices} priceStatus={priceStatus} valuation={accountMeta.valuation} solanaWalletAddress={solanaWalletAddress} /> : <section className="panel"><p className="muted">Trading is paused until the server account is confirmed. {accountBanner}</p></section>)}
           {['swap', 'portfolio'].includes(activePage) && (accountConfirmed ? <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} valuation={accountMeta.valuation} /> : <section className="panel"><p className="muted">This page needs a confirmed server account. {accountBanner}</p></section>)}
           {activePage === 'intelligence' && <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} accountConfirmed={accountConfirmed} valuation={accountMeta.valuation} />}
         </main>
