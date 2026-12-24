@@ -119,3 +119,39 @@ export async function getVelocityPerpsCandles(
     executionEnabled: false,
   };
 }
+
+
+export async function getVelocityPerpsTrades(asset: string, limit = 20) {
+  if (!SUPPORTED_ASSETS.has(asset)) throw new Error("Unsupported Velocity perpetual market.");
+  const query = new URLSearchParams({ limit: String(Math.min(Math.max(Math.trunc(limit), 1), 50)) });
+  const payload = await velocityGet<Record<string, unknown>>(
+    `/market/${encodeURIComponent(asset + "-PERP")}/trades?${query}`,
+  );
+  const records = Array.isArray(payload.records) ? payload.records : [];
+  const trades = records.flatMap((value) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
+    const row = value as Record<string, unknown>;
+    const baseRaw = finiteOrNull(row.baseAssetAmountFilled);
+    const quoteRaw = finiteOrNull(row.quoteAssetAmountFilled);
+    const timestamp = finiteOrNull(row.ts);
+    if (baseRaw === null || quoteRaw === null || baseRaw <= 0 || timestamp === null) return [];
+    const baseSize = baseRaw / 1_000_000_000;
+    const quoteSize = quoteRaw / 1_000_000;
+    return [{
+      timestamp,
+      price: quoteSize / baseSize,
+      size: baseSize,
+      quoteVolume: quoteSize,
+      side: typeof row.takerOrderDirection === "string" ? row.takerOrderDirection.toLowerCase() : "unknown",
+      takerFee: finiteOrNull(row.takerFee) === null ? null : (finiteOrNull(row.takerFee) as number) / 1_000_000,
+      makerFee: finiteOrNull(row.makerFee) === null ? null : (finiteOrNull(row.makerFee) as number) / 1_000_000,
+      oraclePrice: finiteOrNull(row.oraclePrice) === null ? null : (finiteOrNull(row.oraclePrice) as number) / 1_000_000,
+      action: typeof row.action === "string" ? row.action : null,
+      actionExplanation: typeof row.actionExplanation === "string" ? row.actionExplanation : null,
+      txSig: typeof row.txSig === "string" ? row.txSig : null,
+      slot: finiteOrNull(row.slot),
+      marketIndex: finiteOrNull(row.marketIndex),
+    }];
+  });
+  return { venue: "velocity", network: "mainnet", symbol: `${asset}-PERP`, trades, count: trades.length, source: "Velocity Data API" };
+}
