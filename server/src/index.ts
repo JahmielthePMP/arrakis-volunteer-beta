@@ -11,7 +11,7 @@ import cors from "cors";
 import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
-import { getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
+import { buildJupiterPerpsOpenPosition, getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
 import { getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook } from "./phoenix-perps.js";
 import { getVelocityPerpsMarkets } from "./velocity-perps.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
@@ -2657,6 +2657,35 @@ app.get("/api/solana/jupiter/markets", async (_req, res) => {
     const message = error instanceof Error ? error.message : "Unknown Jupiter Perps error";
     console.error("Jupiter Perps market request failed:", message);
     return res.status(502).json({ error: "Jupiter Perps market data is temporarily unavailable.", detail: message, executionEnabled: false });
+  }
+});
+
+app.post("/api/solana/jupiter/open-position", async (req, res) => {
+  const parsed = z.object({
+    walletAddress: z.string().trim().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+    asset: z.enum(["BTC", "ETH", "SOL"]),
+    side: z.enum(["long", "short"]),
+    collateralUsdc: z.string().regex(/^\d{1,5}(?:\.\d{1,6})?$/),
+    leverage: z.string().regex(/^\d{1,2}(?:\.\d)?$/),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Provide a valid wallet, BTC/ETH/SOL market, side, USDC collateral and leverage." });
+  }
+  const collateral = Number(parsed.data.collateralUsdc);
+  const leverage = Number(parsed.data.leverage);
+  if (!Number.isFinite(collateral) || collateral < 1 || collateral > 10_000) {
+    return res.status(400).json({ error: "USDC collateral must be between 1 and 10,000." });
+  }
+  if (!Number.isFinite(leverage) || leverage < 1.1 || leverage > 20) {
+    return res.status(400).json({ error: "Leverage must be between 1.1x and 20x for this initial live-order flow." });
+  }
+  try {
+    const result = await buildJupiterPerpsOpenPosition(parsed.data);
+    return res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Jupiter transaction builder error";
+    console.error("Jupiter Perps transaction build failed:", message);
+    return res.status(502).json({ error: "Jupiter could not prepare this position. No transaction was submitted.", detail: message, signingRequired: false });
   }
 });
 
