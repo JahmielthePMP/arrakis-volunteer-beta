@@ -2132,6 +2132,157 @@ function PhoenixPerpsWorkspace({ solanaWallet }) {
   );
 }
 
+function PacificaOrderTicket({ solanaWallet, selectedMarket, onSubmitted = () => {} }) {
+  const [orderType, setOrderType] = useState("market");
+  const [side, setSide] = useState("long");
+  const [notionalUsd, setNotionalUsd] = useState("100");
+  const [limitPrice, setLimitPrice] = useState("");
+  const [stopPrice, setStopPrice] = useState("");
+  const [slippage, setSlippage] = useState("0.5");
+  const [tif, setTif] = useState("GTC");
+  const [reduceOnly, setReduceOnly] = useState(false);
+  const [takeProfit, setTakeProfit] = useState("");
+  const [stopLoss, setStopLoss] = useState("");
+  const [triggerType, setTriggerType] = useState("mark_price");
+  const [status, setStatus] = useState("Connect a wallet that supports Solana message signing.");
+  const [busy, setBusy] = useState(false);
+  const walletAddress = solanaWallet?.address || "";
+  const signMessageFeature = solanaWallet?.wallet?.features?.["solana:signMessage"];
+  const canSign = Boolean(walletAddress && solanaWallet?.account && signMessageFeature?.signMessage);
+  const markPrice = Number(selectedMarket?.markPrice || selectedMarket?.midPrice || 0);
+  const referencePrice = orderType === "limit" ? Number(limitPrice) : orderType.startsWith("stop") ? Number(stopPrice) : markPrice;
+  const amount = markPrice > 0 ? Number(notionalUsd) / markPrice : 0;
+  const amountText = Number.isFinite(amount) && amount > 0 ? amount.toFixed(8).replace(/0+$/, "").replace(/\.$/, "") : "";
+
+  useEffect(() => {
+    if (selectedMarket?.markPrice) setLimitPrice((current) => current || String(selectedMarket.markPrice));
+    if (selectedMarket?.markPrice) setStopPrice((current) => current || String(selectedMarket.markPrice));
+  }, [selectedMarket?.symbol]);
+
+  function buildAction() {
+    if (!amountText || Number(notionalUsd) <= 0) throw new Error("Enter a valid USD notional and wait for a live Pacifica mark price.");
+    const base = { symbol: selectedMarket?.symbol || "SOL", side: side === "long" ? "bid" : "ask", reduce_only: reduceOnly };
+    const takeProfitData = takeProfit ? { stop_price: takeProfit, trigger_price_type: triggerType } : undefined;
+    const stopLossData = stopLoss ? { stop_price: stopLoss, trigger_price_type: triggerType } : undefined;
+    if (orderType === "market") {
+      return {
+        type: "create_market_order",
+        data: { ...base, amount: amountText, slippage_percent: slippage, ...(takeProfitData ? { take_profit: takeProfitData } : {}), ...(stopLossData ? { stop_loss: stopLossData } : {}) },
+      };
+    }
+    if (orderType === "limit") {
+      if (!limitPrice || Number(limitPrice) <= 0) throw new Error("Enter a valid limit price.");
+      return {
+        type: "create_order",
+        data: { ...base, amount: amountText, price: limitPrice, tif, ...(takeProfitData ? { take_profit: takeProfitData } : {}), ...(stopLossData ? { stop_loss: stopLossData } : {}) },
+      };
+    }
+    if (!stopPrice || Number(stopPrice) <= 0) throw new Error("Enter a valid stop trigger price.");
+    const stopOrder = {
+      stop_price: stopPrice,
+      amount: amountText,
+      trigger_price_type: triggerType,
+      ...(orderType === "stop-limit" && limitPrice ? { limit_price: limitPrice } : {}),
+    };
+    return { type: "create_stop_order", data: { ...base, stop_order: stopOrder } };
+  }
+
+  async function submitOrder() {
+    if (!canSign) {
+      setStatus("Reconnect with a Wallet Standard wallet that supports signMessage.");
+      return;
+    }
+    setBusy(true);
+    setStatus("Preparing signed Pacifica order…");
+    try {
+      const action = buildAction();
+      const result = await signPacificaAction(solanaWallet, action.type, action.data);
+      const payload = result.data || {};
+      const orderId = payload.order_id || payload.orderId || payload.client_order_id || "accepted";
+      setStatus(`Pacifica accepted ${action.type.replaceAll("_", " ")} · ${orderId}`);
+      onSubmitted(result);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Pacifica order was not submitted.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const selectedReference = Number(referencePrice);
+  const triggerError = takeProfit && stopLoss && selectedReference > 0 && (
+    side === "long" ? Number(takeProfit) <= selectedReference || Number(stopLoss) >= selectedReference
+      : Number(takeProfit) >= selectedReference || Number(stopLoss) <= selectedReference
+  );
+
+  return (
+    <section className="panel" style={{ marginTop: 16, padding: 16 }}>
+      <div className="sandbox-section-heading">
+        <div><div className="eyebrow">PACIFICA · SOLANA MAINNET</div><h3>Order ticket</h3></div>
+        <span className="sandbox-muted-pill">Wallet message signature</span>
+      </div>
+      <div className="trade-ticket-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(135px,1fr))", gap: 10 }}>
+        <label className="field-label">Market
+          <select value={selectedMarket?.symbol || "SOL"} onChange={(event) => onSubmitted({ selectMarket: event.target.value })}>
+            <option value="BTC">BTC-PERP</option><option value="ETH">ETH-PERP</option><option value="SOL">SOL-PERP</option>
+          </select>
+        </label>
+        <label className="field-label">Order type
+          <select value={orderType} onChange={(event) => setOrderType(event.target.value)}>
+            <option value="market">Market</option><option value="limit">Limit</option><option value="stop-market">Stop market</option><option value="stop-limit">Stop limit</option>
+          </select>
+        </label>
+        <label className="field-label">Side
+          <select value={side} onChange={(event) => setSide(event.target.value)}>
+            <option value="long">Buy / Long</option><option value="short">Sell / Short</option>
+          </select>
+        </label>
+        <label className="field-label">Notional · USD
+          <input type="number" min="1" step="1" value={notionalUsd} onChange={(event) => setNotionalUsd(event.target.value)} />
+        </label>
+        {orderType === "limit" || orderType === "stop-limit" ? <label className="field-label">Limit price
+          <input type="number" min="0.000001" step="0.01" value={limitPrice} onChange={(event) => setLimitPrice(event.target.value)} />
+        </label> : null}
+        {orderType.startsWith("stop") ? <label className="field-label">Stop trigger price
+          <input type="number" min="0.000001" step="0.01" value={stopPrice} onChange={(event) => setStopPrice(event.target.value)} />
+        </label> : null}
+        {orderType === "market" ? <label className="field-label">Max slippage · %
+          <input type="number" min="0.1" max="5" step="0.1" value={slippage} onChange={(event) => setSlippage(event.target.value)} />
+        </label> : null}
+        {orderType === "limit" ? <label className="field-label">Time in force
+          <select value={tif} onChange={(event) => setTif(event.target.value)}>
+            <option value="GTC">GTC</option><option value="IOC">IOC</option><option value="ALO">ALO · post only</option><option value="TOB">Top of book</option>
+          </select>
+        </label> : null}
+        <label className="field-label">Trigger reference
+          <select value={triggerType} onChange={(event) => setTriggerType(event.target.value)}>
+            <option value="mark_price">Mark price</option><option value="last_trade_price">Last trade</option><option value="mid_price">Mid price</option>
+          </select>
+        </label>
+        {(orderType === "market" || orderType === "limit") && <>
+          <label className="field-label">Take profit · USD
+            <input type="number" min="0" step="0.01" value={takeProfit} onChange={(event) => setTakeProfit(event.target.value)} placeholder="Optional" />
+          </label>
+          <label className="field-label">Stop loss · USD
+            <input type="number" min="0" step="0.01" value={stopLoss} onChange={(event) => setStopLoss(event.target.value)} placeholder="Optional" />
+          </label>
+        </>}
+        <label className="field-label" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <input type="checkbox" checked={reduceOnly} onChange={(event) => setReduceOnly(event.target.checked)} /> Reduce only
+        </label>
+      </div>
+      <div className="sandbox-stats-grid" style={{ marginTop: 12 }}>
+        <div><span className="muted tiny">Mark price</span><strong>{markPrice > 0 ? usd(markPrice) : "—"}</strong></div>
+        <div><span className="muted tiny">Estimated base amount</span><strong>{amountText || "—"}</strong></div>
+        <div><span className="muted tiny">Estimated notional</span><strong>{usd(Number(notionalUsd) || 0)}</strong></div>
+      </div>
+      <button type="button" className="button button-primary" disabled={!canSign || busy || !amountText || Boolean(triggerError)} onClick={submitOrder} style={{ marginTop: 12 }}>{busy ? "Waiting for wallet…" : "Review & sign Pacifica order"}</button>
+      <p className="sandbox-footnote" role="status" aria-live="polite">{status}</p>
+      <p className="sandbox-footnote">Pacifica uses an Ed25519 wallet message signature for order actions, not a Solana transaction signature. Your wallet signs the exact order payload; the backend verifies that signature and forwards the request. No private key leaves the wallet. Review the order type, amount, trigger prices and slippage before approving.</p>
+      {!canSign && walletAddress && <p className="sandbox-footnote">This wallet can connect but does not expose the Wallet Standard signMessage feature required by Pacifica.</p>}
+    </section>
+  );
+}
+
 function VelocityPerpsWorkspace() {
   const [markets, setMarkets] = useState([]);
   const [selectedAsset, setSelectedAsset] = useState("SOL");
