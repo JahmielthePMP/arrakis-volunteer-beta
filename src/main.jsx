@@ -1927,6 +1927,81 @@ function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
   );
 }
 
+function JupiterPositionCloseControl({ solanaWallet, position, onSubmitted = () => {} }) {
+  const [preview, setPreview] = useState(null);
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const walletAddress = solanaWallet?.address || "";
+  const signingFeature = solanaWallet?.wallet?.features?.["solana:signAndSendTransaction"];
+  const canSign = Boolean(walletAddress && solanaWallet?.account && signingFeature?.signAndSendTransaction);
+
+  async function buildClose() {
+    if (!walletAddress || !position.positionPubkey) return;
+    setBusy(true);
+    setPreview(null);
+    setStatus("Preparing a full-position close quote…");
+    try {
+      const response = await apiFetch(`${API_BASE}/api/solana/jupiter/close-position`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ walletAddress, positionPubkey: position.positionPubkey }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || "Jupiter could not quote this close.");
+      setPreview(payload);
+      setStatus("Close quote ready · no transaction submitted.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not prepare close.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signClose() {
+    if (!preview?.serializedTxBase64 || !canSign) return;
+    setBusy(true);
+    setStatus("Waiting for wallet approval to close the entire position…");
+    try {
+      const binary = atob(preview.serializedTxBase64);
+      const transaction = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+      const outputs = await signingFeature.signAndSendTransaction({
+        account: solanaWallet.account,
+        chain: "solana:mainnet",
+        transaction,
+        options: { commitment: "confirmed" },
+      });
+      const result = Array.isArray(outputs) ? outputs[0] : outputs;
+      const rawSignature = result?.signature;
+      const signature = typeof rawSignature === "string" ? rawSignature : rawSignature ? encodeSolanaBase58(rawSignature) : "";
+      if (!signature) throw new Error("The wallet did not return a transaction signature.");
+      setPreview(null);
+      setStatus(`Close submitted · ${signature}`);
+      onSubmitted(signature);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "The wallet did not submit the close transaction.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ display: "grid", gap: 6, minWidth: 150 }}>
+      {!preview ? (
+        <button type="button" className="button button-secondary" disabled={!canSign || busy || !position.positionPubkey} onClick={buildClose}>{busy ? "Preparing…" : "Close position"}</button>
+      ) : (
+        <>
+          <span className="muted tiny">Full close · receive USDC</span>
+          <strong className="tiny">Est. transfer {preview.quote?.transferAmountUsd == null ? "—" : usd(preview.quote.transferAmountUsd)}</strong>
+          <span className="muted tiny">Close fee {preview.quote?.closeFeeUsd == null ? "—" : usd(preview.quote.closeFeeUsd)} · impact {preview.quote?.priceImpactFeeUsd == null ? "—" : usd(preview.quote.priceImpactFeeUsd)}</span>
+          <button type="button" className="button button-primary" disabled={!canSign || busy} onClick={signClose}>{busy ? "Waiting…" : "Confirm close in wallet"}</button>
+          <button type="button" className="button button-secondary" disabled={busy} onClick={() => setPreview(null)}>Cancel</button>
+        </>
+      )}
+      {status && <span className="muted tiny" role="status">{status}</span>}
+    </div>
+  );
+}
+
 function JupiterPerpsWorkspace({ solanaWallet }) {
   const walletAddress = solanaWallet?.address || "";
   const [markets, setMarkets] = useState([]);
