@@ -303,3 +303,46 @@ export async function getPhoenixTraderState(authority: string, traderPdaIndex = 
     source: "Phoenix Trader State API",
   };
 }
+
+
+export async function getPhoenixTradeHistory(
+  authority: string,
+  traderPdaIndex = 0,
+  limit = 50,
+  cursor?: string,
+) {
+  const query = new URLSearchParams({
+    pdaIndex: String(traderPdaIndex),
+    limit: String(Math.min(Math.max(Math.trunc(limit), 1), 100)),
+  });
+  if (cursor) query.set("cursor", cursor);
+  const payload = objectValue(await phoenixGet<unknown>(
+    `/v1/trader/${encodeURIComponent(authority)}/trades-history?${query}`,
+  ));
+  const data = Array.isArray(payload.data) ? payload.data.map(objectValue).map((row) => ({
+    fillId: typeof row.fillId === "string" ? row.fillId : null,
+    timestamp: typeof row.timestamp === "string" ? row.timestamp : null,
+    marketSymbol: typeof row.marketSymbol === "string" ? row.marketSymbol : "",
+    side: Number(row.baseLotsDelta) > 0 ? "buy" : Number(row.baseLotsDelta) < 0 ? "sell" : "unknown",
+    baseLotsDelta: typeof row.baseLotsDelta === "string" ? row.baseLotsDelta : "0",
+    price: typeof row.price === "string" ? row.price : null,
+    realizedPnl: typeof row.realizedPnl === "string" ? row.realizedPnl : null,
+    fees: typeof row.fees === "string" ? row.fees : null,
+    liquidity: typeof row.liquidity === "string" ? row.liquidity : null,
+    tradeType: typeof row.tradeType === "string" ? row.tradeType : null,
+    instructionType: typeof row.instructionType === "string" ? row.instructionType : null,
+    signature: typeof row.signature === "string" ? row.signature : null,
+    slot: numberOrNull(row.slot),
+    subaccountIndex: numberOrNull(row.subaccountIndex),
+  })) : [];
+  return {
+    authority,
+    traderPdaIndex,
+    data,
+    count: data.length,
+    hasMore: payload.hasMore === true,
+    nextCursor: typeof payload.nextCursor === "string" ? payload.nextCursor : null,
+    prevCursor: typeof payload.prevCursor === "string" ? payload.prevCursor : null,
+    source: "Phoenix Trade History API",
+  };
+}
