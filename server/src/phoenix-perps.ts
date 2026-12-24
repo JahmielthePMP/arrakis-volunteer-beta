@@ -350,6 +350,11 @@ export async function getPhoenixTradeHistory(
     instructionType: typeof row.instructionType === "string" ? row.instructionType : null,
     signature: typeof row.signature === "string" ? row.signature : null,
     slot: numberOrNull(row.slot),
+    slotIndex: numberOrNull(row.slotIndex),
+    eventIndex: numberOrNull(row.eventIndex),
+    instructionIndex: numberOrNull(row.instructionIndex),
+    orderSequenceNumber: numberOrNull(row.orderSequenceNumber),
+    parentTwapId: typeof row.parentTwapId === "string" ? row.parentTwapId : null,
     subaccountIndex: numberOrNull(row.subaccountIndex),
   })) : [];
   return {
