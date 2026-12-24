@@ -1626,12 +1626,14 @@ function SolanaMarketExplorer() {
       <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search BTC, ETH, SOL or venue…" aria-label="Search Solana perpetual markets" style={{ width: "100%", maxWidth: 420, marginBottom: 12 }} />
       {visible.length ? (
         <div className="sandbox-table-wrap">
-          <table className="sandbox-table"><thead><tr><th>Market</th><th>Venue</th><th>Price</th><th>Funding</th><th>Open interest</th><th>24h volume</th><th>Access</th></tr></thead>
+          <table className="sandbox-table"><thead><tr><th>Market</th><th>Venue</th><th>Price</th><th>Funding</th><th>Spread</th><th>Fee</th><th>Open interest</th><th>24h volume</th><th>Access</th></tr></thead>
             <tbody>{visible.map((market) => <tr key={`${market.venue}-${market.symbol}`}>
               <td><strong>{market.asset}-PERP</strong></td>
               <td>{venueNames[market.venue] || market.venue}</td>
               <td>{market.referencePrice == null ? "—" : usd(market.referencePrice)} <span className="muted tiny">{priceNames[market.priceBasis] || market.priceBasis}</span></td>
               <td>{market.fundingRate == null ? "—" : `${money(Number(market.fundingRate) * 100, 4)}%`}</td>
+              <td>{market.spreadBps == null ? "—" : `${money(market.spreadBps, 2)} bps`}</td>
+              <td>{market.takerFeePercent != null ? `Taker ${money(market.takerFeePercent, 4)}%` : market.openFeePercent != null ? `Open ${money(market.openFeePercent, 4)}%` : "—"}</td>
               <td>{market.openInterest == null ? "—" : money(market.openInterest, 2)}</td>
               <td>{market.volume24h == null ? "—" : usd(market.volume24h)}</td>
               <td><span className="sandbox-muted-pill">Read-only</span></td>
