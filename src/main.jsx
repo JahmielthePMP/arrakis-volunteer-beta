@@ -1657,7 +1657,7 @@ function SolanaMarketExplorer() {
               <td>{market.takerFeePercent != null ? `Taker ${money(market.takerFeePercent, 4)}%` : market.openFeePercent != null ? `Open ${money(market.openFeePercent, 4)}%` : "—"}</td>
               <td>{market.openInterest == null ? "—" : money(market.openInterest, 2)}</td>
               <td>{market.volume24h == null ? "—" : usd(market.volume24h)}</td>
-              <td><span className="sandbox-muted-pill">{market.venue === "jupiter-perps" ? "Market · wallet sign" : market.venue === "phoenix" ? "Limit · wallet sign" : "Read-only"}</span></td>
+              <td><span className="sandbox-muted-pill">{market.venue === "jupiter-perps" ? "Market · wallet sign" : market.venue === "phoenix" ? "Limit · wallet sign" : market.venue === "pacifica" ? "Market · Limit · Stop" : "Read-only"}</span></td>
             </tr>)}</tbody>
           </table>
         </div>
@@ -1666,8 +1666,9 @@ function SolanaMarketExplorer() {
         <div><span className="muted tiny">Jupiter Perps</span><strong>Market orders · TP/SL · close</strong></div>
         <div><span className="muted tiny">Phoenix</span><strong>Limit · post-only · TP/SL</strong></div>
         <div><span className="muted tiny">Velocity</span><strong>Live DLOB · trades · candles</strong></div>
+        <div><span className="muted tiny">Pacifica</span><strong>Market · Limit · Stop · cancel · TP/SL</strong></div>
       </div>
-      <p className="sandbox-footnote">Venue price bases stay distinct: Jupiter reference, Phoenix mark, Velocity oracle. Stop-limit, trailing-stop and TWAP order entry, plus Phoenix order cancellation, are not exposed as executable controls yet.</p>
+      <p className="sandbox-footnote">Venue price bases stay distinct: Jupiter reference, Phoenix mark, Velocity oracle, Pacifica mark. Trailing-stop and TWAP order entry are not exposed as executable controls yet. Pacifica order actions require an explicit wallet message signature.</p>
     </section>
   );
 }
