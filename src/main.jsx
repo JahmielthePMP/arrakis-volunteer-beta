@@ -2474,7 +2474,10 @@ function PacificaAccountPanel({ solanaWallet, accountData, status, selectedAsset
     <section className="panel" style={{ marginTop: 16, padding: 16 }}>
       <div className="sandbox-section-heading">
         <div><div className="eyebrow">PACIFICA · ACCOUNT</div><h3>Portfolio, orders & history</h3></div>
-        <span className="sandbox-muted-pill">{walletAddress ? status : "Wallet not connected"}</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span className="sandbox-muted-pill">{walletAddress ? status : "Wallet not connected"}</span>
+          <button type="button" className="button button-secondary" disabled={!walletAddress} onClick={onRefresh}>Refresh account</button>
+        </div>
       </div>
       {accountData?.accountInfo ? (
         <>
