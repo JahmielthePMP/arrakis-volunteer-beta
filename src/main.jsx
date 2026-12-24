@@ -282,6 +282,7 @@ function SolChart({ asset = 'SOL' }) {
   const toolRef = useRef('crosshair')
   const [timeframe, setTimeframe] = useState('1h')
   const [range, setRange] = useState('1W')
+  const [chartSource, setChartSource] = useState(asset === 'BNB' ? 'binance' : 'phoenix')
   const timeframeRef = useRef(timeframe)
   const firstMeasureRef = useRef(null)
   const priceLinesRef = useRef([])
@@ -361,18 +362,39 @@ function SolChart({ asset = 'SOL' }) {
   useEffect(() => {
     let cancelled = false
     async function loadCandles() {
-      setChartStatus('Loading reference candles')
+      setChartStatus(chartSource === 'phoenix' && asset !== 'BNB' ? 'Loading Phoenix perpetual candles' : 'Loading Binance spot reference candles')
       try {
-        const rangeIntervals = { '1W': '1h', '1M': '4h', '3M': '1d', '6M': '1d', '1Y': '1d', '3Y': '1w', '5Y': '1w', '7Y': '1w', 'ALL': '1M' }
-        const rangeDurations = { '1W': 7, '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '3Y': 365 * 3, '5Y': 365 * 5, '7Y': 365 * 7 }
-        const selectedInterval = range ? rangeIntervals[range] : timeframe
         const endTime = Date.now()
-        const startTime = range === 'ALL' ? Date.UTC(2017, 0, 1) : range ? endTime - rangeDurations[range] * 24 * 60 * 60 * 1000 : null
-        const params = new URLSearchParams({ asset, interval: selectedInterval, ...(range ? { startTime: String(startTime), endTime: String(endTime) } : { limit: '200' }) })
-        const payload = await fetchReference(`/klines?${params.toString()}`)
+        let candles = []
+        let statusText = ''
+        const usePhoenix = chartSource === 'phoenix' && asset !== 'BNB'
+        if (usePhoenix) {
+          const rangeIntervals = { '1W': '1h', '1M': '4h', '3M': '4h', '6M': '1d', '1Y': '1d', '3Y': '1d', '5Y': '1d', '7Y': '1d', 'ALL': '1d' }
+          const rangeDurations = { '1W': 7, '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '3Y': 365 * 3, '5Y': 365 * 5, '7Y': 365 * 7 }
+          const intervalMs = { '1s': 1000, '5s': 5000, '1m': 60000, '5m': 300000, '15m': 900000, '30m': 1800000, '1h': 3600000, '4h': 14400000, '1d': 86400000 }
+          const selectedInterval = range ? rangeIntervals[range] : timeframe
+          const startTime = range === 'ALL' ? Date.UTC(2017, 0, 1) : range ? endTime - rangeDurations[range] * 24 * 60 * 60 * 1000 : endTime - 200 * (intervalMs[selectedInterval] || 3600000)
+          const params = new URLSearchParams({ market: asset, timeframe: selectedInterval, from: String(startTime), to: String(endTime), limit: '10000' })
+          const payload = await apiFetch(`${API_BASE}/api/solana/phoenix/candles?${params.toString()}`, { cache: 'no-store' }).then((response) => response.json().then((data) => {
+            if (!response.ok) throw new Error(data.error || 'Phoenix candle request failed.')
+            return data
+          }))
+          candles = (Array.isArray(payload.candles) ? payload.candles : []).map((row) => ({
+            time: Math.floor(Number(row.time) / 1000),
+            open: Number(row.open), high: Number(row.high), low: Number(row.low), close: Number(row.close),
+          })).filter((row) => Number.isFinite(row.time) && Number.isFinite(row.open) && Number.isFinite(row.high) && Number.isFinite(row.low) && Number.isFinite(row.close))
+          statusText = `Phoenix perpetual ${payload.priceBasis} · ${candles.length} candles`
+        } else {
+          const rangeIntervals = { '1W': '1h', '1M': '4h', '3M': '1d', '6M': '1d', '1Y': '1d', '3Y': '1w', '5Y': '1w', '7Y': '1w', 'ALL': '1M' }
+          const rangeDurations = { '1W': 7, '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '3Y': 365 * 3, '5Y': 365 * 5, '7Y': 365 * 7 }
+          const selectedInterval = range ? rangeIntervals[range] : timeframe
+          const startTime = range === 'ALL' ? Date.UTC(2017, 0, 1) : range ? endTime - rangeDurations[range] * 24 * 60 * 60 * 1000 : null
+          const params = new URLSearchParams({ asset, interval: selectedInterval, ...(range ? { startTime: String(startTime), endTime: String(endTime) } : { limit: '200' }) })
+          const payload = await fetchReference(`/klines?${params.toString()}`)
+          candles = (Array.isArray(payload.candles) ? payload.candles : []).map((row) => ({ time: Math.floor(Number(row.openTime) / 1000), open: Number(row.open), high: Number(row.high), low: Number(row.low), close: Number(row.close) })).filter((row) => Number.isFinite(row.time) && Number.isFinite(row.open) && Number.isFinite(row.high) && Number.isFinite(row.low) && Number.isFinite(row.close))
+          statusText = `${referenceLabel(payload.metadata)} · ${candles.length} candles`
+        }
         if (cancelled || !candleRef.current) return
-        const rows = Array.isArray(payload.candles) ? payload.candles : []
-        const candles = rows.map((row) => ({ time: Math.floor(Number(row.openTime) / 1000), open: Number(row.open), high: Number(row.high), low: Number(row.low), close: Number(row.close) })).filter((row) => Number.isFinite(row.time) && Number.isFinite(row.close))
         const line = candles.map((row) => ({ time: row.time, value: row.close }))
         candleRef.current.setData(candles)
         lineRef.current?.setData(line)
@@ -392,7 +414,7 @@ function SolChart({ asset = 'SOL' }) {
         }).filter(Boolean)
         smaRef.current?.setData(smaData)
         chartRef.current?.timeScale().fitContent()
-        setChartStatus(`${referenceLabel(payload.metadata)} · ${candles.length} candles`)
+        setChartStatus(statusText)
       } catch (error) {
         if (!cancelled) setChartStatus(`Chart data unavailable · ${error instanceof Error ? error.message : 'retrying'}`)
       }
@@ -400,7 +422,7 @@ function SolChart({ asset = 'SOL' }) {
     loadCandles()
     const timer = setInterval(loadCandles, 15000)
     return () => { cancelled = true; clearInterval(timer) }
-  }, [timeframe, asset, range])
+  }, [timeframe, asset, range, chartSource])
 
   useEffect(() => {
     candleRef.current?.applyOptions({ visible: chartType === 'candles' })
