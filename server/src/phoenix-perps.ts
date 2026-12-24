@@ -82,7 +82,9 @@ export async function getPhoenixPerpsMarkets() {
       openInterest: numberOrNull(row.openInterest, row.open_interest),
       volume24h: numberOrNull(row.volume24h, row.volume_24h, row.volume),
       maxLeverage: numberOrNull(row.maxLeverage, row.max_leverage),
-      status: String(row.status ?? "active"),
+      baseLotsDecimals: numberOrNull(row.baseLotsDecimals, row.base_lots_decimals),
+      tickSize: numberOrNull(row.tickSize, row.tick_size),
+      status: String(row.marketStatus ?? row.status ?? "active"),
       updatedAt: new Date().toISOString(),
       executionEnabled: false,
     };
