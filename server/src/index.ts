@@ -222,7 +222,7 @@ app.use("/api", (req, res, next) => {
 // Individual tester identity and server-owned paper accounts. Passwords are
 // scrypt-hashed; bearer tokens are random, stored only as SHA-256 hashes.
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const accountDefaults = () => ({ balances: { USDC: 5_000, ETH: 0.25, SOL: 5, BNB: 0.25 }, positions: [], orders: [], fills: [], faucetLastClaimAt: null });
+const accountDefaults = () => ({ balances: { USDC: 5_000, BTC: 0, ETH: 0.25, SOL: 5, BNB: 0.25 }, positions: [], orders: [], fills: [], faucetLastClaimAt: null });
 const createUserId = () => `tester_${randomBytes(12).toString("hex")}`;
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
@@ -716,8 +716,8 @@ app.post("/api/tester/faucet", requireTester, async (_req, res) => {
 });
 
 const testerSwapSchema = z.object({
-  from: z.enum(["USDC", "ETH", "SOL", "BNB"]),
-  to: z.enum(["USDC", "ETH", "SOL", "BNB"]),
+  from: z.enum(["USDC", "BTC", "ETH", "SOL", "BNB"]),
+  to: z.enum(["USDC", "BTC", "ETH", "SOL", "BNB"]),
   amount: z.number().finite().positive().max(1_000_000),
 });
 app.post("/api/tester/swap", requireTester, async (req, res) => {
@@ -2425,7 +2425,7 @@ app.get("/api/system/registry", (_req, res) => {
 
 app.get("/api/reference/prices", async (_req, res) => {
   try {
-    const result = await getReferenceProvider().fetchPrices(["ETH", "SOL", "BNB"]);
+    const result = await getReferenceProvider().fetchPrices(["BTC", "ETH", "SOL", "BNB"]);
 
     return res.json({
       prices: result.data,
@@ -2603,7 +2603,7 @@ app.get("/api/reference/klines", async (req, res) => {
 
 app.get("/api/reference/orderbook", async (req, res) => {
   const querySchema = z.object({
-    asset: z.enum(["ETH", "SOL", "BNB"]).default("SOL"),
+    asset: z.enum(["BTC", "ETH", "SOL", "BNB"]).default("SOL"),
     limit: z.coerce.number().int()
       .refine(
         (value) => [5, 10, 20, 50, 100, 500, 1000].includes(value),
@@ -4227,7 +4227,7 @@ function sanitizeAssistantClientContext(raw: unknown): string {
   const rawMarkets = source.marketReferences && typeof source.marketReferences === "object" && !Array.isArray(source.marketReferences)
     ? source.marketReferences as Record<string, unknown> : {};
   const markets: Record<string, unknown> = {};
-  for (const symbol of ["ETH", "SOL", "BNB"]) {
+  for (const symbol of ["BTC", "ETH", "SOL", "BNB"]) {
     const item = rawMarkets[symbol];
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const market = item as Record<string, unknown>;
@@ -4248,7 +4248,7 @@ function sanitizeAssistantClientContext(raw: unknown): string {
   const rawBalances = rawAccount.balances && typeof rawAccount.balances === "object" && !Array.isArray(rawAccount.balances)
     ? rawAccount.balances as Record<string, unknown> : {};
   const balances: Record<string, number> = {};
-  for (const symbol of ["USDC", "ETH", "SOL", "BNB"]) {
+  for (const symbol of ["USDC", "BTC", "ETH", "SOL", "BNB"]) {
     const balance = pickNumber(rawBalances[symbol]);
     if (balance !== undefined) balances[symbol] = balance;
   }
@@ -4267,7 +4267,7 @@ function sanitizeAssistantClientContext(raw: unknown): string {
   const rawHyperPrices = rawHyperliquid.priceReferences && typeof rawHyperliquid.priceReferences === "object" && !Array.isArray(rawHyperliquid.priceReferences)
     ? rawHyperliquid.priceReferences as Record<string, unknown> : {};
   const hyperliquidPriceReferences: Record<string, number> = {};
-  for (const symbol of ["ETH", "SOL", "BNB"]) {
+  for (const symbol of ["BTC", "ETH", "SOL", "BNB"]) {
     const price = pickNumber(rawHyperPrices[symbol]);
     if (price !== undefined && price > 0) hyperliquidPriceReferences[symbol] = price;
   }
