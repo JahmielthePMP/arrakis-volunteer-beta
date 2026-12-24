@@ -84,7 +84,7 @@ const schemas = {
   }).strict(),
   update_margin_mode: z.object({
     symbol: z.enum(["BTC", "ETH", "SOL"]),
-    isolated: z.boolean(),
+    is_isolated: z.boolean(),
   }).strict(),
 };
 
