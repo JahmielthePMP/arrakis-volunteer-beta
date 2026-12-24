@@ -1719,7 +1719,7 @@ function PhoenixRegisterControl({ solanaWallet, onSubmitted = () => {} }) {
   );
 }
 
-function PhoenixTraderPanel({ solanaWallet, refreshNonce = 0 }) {
+function PhoenixTraderPanel({ solanaWallet, refreshNonce = 0, onRefresh = () => {} }) {
   const walletAddress = solanaWallet?.address || "";
   const [state, setState] = useState(null);
   const [trades, setTrades] = useState([]);
@@ -1819,7 +1819,7 @@ function PhoenixTraderPanel({ solanaWallet, refreshNonce = 0 }) {
       ) : (
         <>
           <p className="muted small">{walletAddress ? status : "Connect a wallet to inspect Phoenix trader state. No signature is requested for this read."}</p>
-          {walletAddress && state && !state.hasTraderAccount && <PhoenixRegisterControl solanaWallet={solanaWallet} onSubmitted={() => window.setTimeout(() => {}, 0) || undefined} />}
+          {walletAddress && state && !state.hasTraderAccount && <PhoenixRegisterControl solanaWallet={solanaWallet} onSubmitted={onRefresh} />}
         </>
       )}
       <p className="sandbox-footnote">Phoenix account state is read-only here. It includes collateral, risk state, positions, open orders and configured triggers when a trader account exists. Order placement and cancellation are not yet wired.</p>
@@ -2073,7 +2073,7 @@ function PhoenixPerpsWorkspace({ solanaWallet }) {
         </div>
       )}
       <PhoenixLimitOrderTicket solanaWallet={solanaWallet} selectedMarket={selectedMarket} onSubmitted={() => setRefreshNonce((value) => value + 1)} />
-      <PhoenixTraderPanel solanaWallet={solanaWallet} refreshNonce={refreshNonce} />
+      <PhoenixTraderPanel solanaWallet={solanaWallet} refreshNonce={refreshNonce} onRefresh={() => setRefreshNonce((value) => value + 1)} />
       <p className="sandbox-footnote">Phoenix market metadata and order-book snapshots are live public data. Account state is read-only; Phoenix order placement and cancellation are not yet wired.</p>
     </section>
   );
