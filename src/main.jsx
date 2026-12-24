@@ -2070,6 +2070,7 @@ function SolanaWalletControl({ onWalletChange = () => {} }) {
       provider.on?.("accountChanged", (nextKey) => {
         const nextAddress = nextKey?.toString?.() || "";
         setAddress(nextAddress);
+        onWalletChange(nextAddress || null);
         if (!nextAddress) {
           setWallet(null);
           setStatus("Wallet disconnected");
