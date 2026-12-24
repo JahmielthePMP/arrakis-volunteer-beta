@@ -364,13 +364,14 @@ function SolChart({ asset = 'SOL' }) {
   useEffect(() => {
     let cancelled = false
     async function loadCandles() {
-      setChartStatus(activeChartSource === 'phoenix' ? 'Loading Phoenix perpetual candles' : activeChartSource === 'velocity' ? 'Loading Velocity oracle candles' : 'Loading Binance spot reference candles')
+      setChartStatus(activeChartSource === 'phoenix' ? 'Loading Phoenix perpetual candles' : activeChartSource === 'velocity' ? 'Loading Velocity oracle candles' : activeChartSource === 'pacifica' ? 'Loading Pacifica mark candles' : 'Loading Binance spot reference candles')
       try {
         const endTime = Date.now()
         let candles = []
         let statusText = ''
         const usePhoenix = activeChartSource === 'phoenix'
         const useVelocity = activeChartSource === 'velocity'
+        const usePacifica = activeChartSource === 'pacifica'
         if (usePhoenix) {
           const rangeIntervals = { '1W': '1h', '1M': '4h', '3M': '4h', '6M': '1d', '1Y': '1d', '3Y': '1d', '5Y': '1d', '7Y': '1d', 'ALL': '1d' }
           const rangeDurations = { '1W': 7, '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '3Y': 365 * 3, '5Y': 365 * 5, '7Y': 365 * 7 }
@@ -405,6 +406,20 @@ function SolChart({ asset = 'SOL' }) {
             time: Number(row.time), open: Number(row.open), high: Number(row.high), low: Number(row.low), close: Number(row.close),
           })).filter((row) => Number.isFinite(row.time) && Number.isFinite(row.open) && Number.isFinite(row.high) && Number.isFinite(row.low) && Number.isFinite(row.close))
           statusText = `Velocity oracle candles · ${candles.length} · ${candles.length ? new Date(candles[0].time * 1000).toLocaleDateString() : "no coverage"} onward`
+        } else if (usePacifica) {
+          const rangeIntervals = { '1W': '1h', '1M': '4h', '3M': '4h', '6M': '1d', '1Y': '1d', '3Y': '1d', '5Y': '1d', '7Y': '1d', 'ALL': '1d' }
+          const rangeDurations = { '1W': 7, '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '3Y': 365 * 3, '5Y': 365 * 5, '7Y': 365 * 7 }
+          const intervalMs = { '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '30m': 1800000, '1h': 3600000, '2h': 7200000, '4h': 14400000, '8h': 28800000, '12h': 43200000, '1d': 86400000 }
+          const selectedInterval = range ? rangeIntervals[range] : timeframe
+          const startTime = range === 'ALL' ? Date.UTC(2025, 0, 1) : range ? endTime - rangeDurations[range] * 24 * 60 * 60 * 1000 : endTime - 200 * (intervalMs[timeframe] || 3600000)
+          const params = new URLSearchParams({ market: asset, interval: selectedInterval, startTime: String(startTime), endTime: String(endTime), priceBasis: 'mark' })
+          const response = await apiFetch(`${API_BASE}/api/solana/pacifica/candles?${params.toString()}`, { cache: 'no-store' })
+          const payload = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(payload.error || 'Pacifica candle request failed.')
+          candles = (Array.isArray(payload.candles) ? payload.candles : []).map((row) => ({
+            time: Number(row.time), open: Number(row.open), high: Number(row.high), low: Number(row.low), close: Number(row.close),
+          })).filter((row) => Number.isFinite(row.time) && Number.isFinite(row.open) && Number.isFinite(row.high) && Number.isFinite(row.low) && Number.isFinite(row.close))
+          statusText = `Pacifica mark candles · ${candles.length} · ${candles.length ? new Date(candles[0].time * 1000).toLocaleDateString() : "no coverage"} onward`
         } else {
           const rangeIntervals = { '1W': '1h', '1M': '4h', '3M': '1d', '6M': '1d', '1Y': '1d', '3Y': '1w', '5Y': '1w', '7Y': '1w', 'ALL': '1M' }
           const rangeDurations = { '1W': 7, '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '3Y': 365 * 3, '5Y': 365 * 5, '7Y': 365 * 7 }
