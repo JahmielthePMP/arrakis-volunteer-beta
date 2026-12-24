@@ -2950,6 +2950,145 @@ app.get("/api/solana/velocity/live", (req, res) => {
   });
 });
 
+app.get("/api/solana/pacifica/markets", async (_req, res) => {
+  try {
+    return res.json(await getPacificaMarkets());
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Pacifica market error";
+    console.error("Pacifica market discovery failed:", message);
+    return res.status(502).json({ error: "Pacifica market data is temporarily unavailable.", detail: message });
+  }
+});
+
+app.get("/api/solana/pacifica/live", (req, res) => {
+  const parsed = z.object({ market: z.enum(["BTC", "ETH", "SOL"]).default("SOL") }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Unsupported Pacifica perpetual market." });
+  const instrumentId = parsed.data.market;
+  const read = (feed: string) => liveFeedStore.get({ venue: "pacifica", network: "mainnet", instrumentId, feed });
+  const price = {
+    mark: read("mark"),
+    oracle: read("oracle"),
+    funding: read("funding"),
+    openInterest: read("openInterest"),
+    volume24h: read("volume24h"),
+  };
+  const book = read("book");
+  const trades = read("trades");
+  const connection = liveFeeds.health().find((entry) => entry.key === "pacifica:mainnet:BTC,ETH,SOL") ?? null;
+  return res.json({
+    venue: "pacifica",
+    network: "mainnet",
+    market: instrumentId,
+    price,
+    book,
+    trades,
+    connection,
+    executionEnabled: false,
+  });
+});
+
+app.get("/api/solana/pacifica/orderbook", async (req, res) => {
+  const parsed = z.object({
+    market: z.enum(["BTC", "ETH", "SOL"]),
+    aggLevel: z.coerce.number().int().min(1).max(10000).default(10),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a supported Pacifica market and aggregation level." });
+  try {
+    return res.json(await getPacificaOrderBook(parsed.data.market, parsed.data.aggLevel));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Pacifica order-book error";
+    console.error("Pacifica order-book request failed:", message);
+    return res.status(502).json({ error: "Pacifica order book is temporarily unavailable.", detail: message });
+  }
+});
+
+app.get("/api/solana/pacifica/trades", async (req, res) => {
+  const parsed = z.object({ market: z.enum(["BTC", "ETH", "SOL"]) }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Unsupported Pacifica perpetual market." });
+  try {
+    return res.json(await getPacificaRecentTrades(parsed.data.market));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Pacifica trades error";
+    console.error("Pacifica recent trades request failed:", message);
+    return res.status(502).json({ error: "Pacifica recent trades are temporarily unavailable.", detail: message });
+  }
+});
+
+app.get("/api/solana/pacifica/candles", async (req, res) => {
+  const parsed = z.object({
+    market: z.enum(["BTC", "ETH", "SOL"]),
+    interval: z.enum(["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "8h", "12h", "1d"]),
+    startTime: z.coerce.number().int().positive(),
+    endTime: z.coerce.number().int().positive(),
+    priceBasis: z.enum(["mark", "trade"]).default("mark"),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a supported Pacifica market, interval and time range." });
+  try {
+    return res.json(await getPacificaCandles(parsed.data.market, parsed.data.interval, parsed.data.startTime, parsed.data.endTime, parsed.data.priceBasis));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Pacifica candles error";
+    console.error("Pacifica candles request failed:", message);
+    return res.status(502).json({ error: "Pacifica candles are temporarily unavailable.", detail: message });
+  }
+});
+
+app.get("/api/solana/pacifica/account", async (req, res) => {
+  const parsed = z.object({
+    walletAddress: z.string().trim().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a valid Solana wallet address." });
+  try {
+    return res.json(await getPacificaAccountData(parsed.data.walletAddress));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Pacifica account error";
+    console.error("Pacifica account data request failed:", message);
+    return res.status(502).json({ error: "Pacifica account data is temporarily unavailable.", detail: message });
+  }
+});
+
+app.post("/api/solana/pacifica/prepare", (req, res) => {
+  const parsed = z.object({
+    walletAddress: z.string().trim().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+    type: z.enum(["create_order", "create_market_order", "create_stop_order", "cancel_order", "cancel_stop_order", "cancel_all_orders", "set_position_tpsl", "update_leverage", "update_margin_mode"]),
+    data: z.record(z.string(), z.unknown()),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a valid wallet, Pacifica action type and action data." });
+  try {
+    const prepared = preparePacificaAction(parsed.data.type as PacificaOperationType, parsed.data.data);
+    return res.json({ ...prepared, walletAddress: parsed.data.walletAddress });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Pacifica signing preparation error";
+    return res.status(400).json({ error: message });
+  }
+});
+
+app.post("/api/solana/pacifica/submit", async (req, res) => {
+  const parsed = z.object({
+    walletAddress: z.string().trim().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+    type: z.enum(["create_order", "create_market_order", "create_stop_order", "cancel_order", "cancel_stop_order", "cancel_all_orders", "set_position_tpsl", "update_leverage", "update_margin_mode"]),
+    data: z.record(z.string(), z.unknown()),
+    timestamp: z.number().int().positive(),
+    expiryWindow: z.number().int().positive(),
+    signature: z.string().min(80).max(100),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a complete Pacifica wallet signature request." });
+  try {
+    const result = await submitPacificaAction({
+      account: parsed.data.walletAddress,
+      type: parsed.data.type as PacificaOperationType,
+      data: parsed.data.data,
+      timestamp: parsed.data.timestamp,
+      expiryWindow: parsed.data.expiryWindow,
+      signature: parsed.data.signature,
+    });
+    return res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Pacifica submission error";
+    console.error("Pacifica signed action failed:", message);
+    return res.status(502).json({ error: message, submitted: false });
+  }
+});
+
 app.get("/api/solana/markets", async (_req, res) => {
   const [jupiter, phoenix, velocity] = await Promise.allSettled([
     getJupiterPerpsMarketStats(),
