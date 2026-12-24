@@ -179,6 +179,7 @@ export async function getPacificaAccountData(account: string) {
   const query = new URLSearchParams({ account });
   const results = await Promise.allSettled([
     pacificaGet<unknown>(`/account?${query}`),
+    pacificaGet<unknown>(`/account/settings?${query}`),
     pacificaAccountArray("/positions", account),
     pacificaAccountArray("/orders", account),
     pacificaAccountArray("/trades/history", account, 50),
@@ -186,17 +187,18 @@ export async function getPacificaAccountData(account: string) {
     pacificaAccountArray("/account/balance/history", account, 50),
   ]);
   const value = (index: number) => results[index].status === "fulfilled" ? results[index].value : null;
-  const errors = results.flatMap((result, index) => result.status === "rejected" ? [{ section: ["account", "positions", "openOrders", "trades", "fundingHistory", "balanceHistory"][index], message: result.reason instanceof Error ? result.reason.message : "Unavailable" }] : []);
+  const errors = results.flatMap((result, index) => result.status === "rejected" ? [{ section: ["account", "settings", "positions", "openOrders", "trades", "fundingHistory", "balanceHistory"][index], message: result.reason instanceof Error ? result.reason.message : "Unavailable" }] : []);
   return {
     venue: "pacifica",
     network: "mainnet",
     account,
     accountInfo: value(0),
-    positions: value(1) ?? [],
-    openOrders: value(2) ?? [],
-    trades: value(3) ?? [],
-    fundingHistory: value(4) ?? [],
-    balanceHistory: value(5) ?? [],
+    settings: value(1),
+    positions: value(2) ?? [],
+    openOrders: value(3) ?? [],
+    trades: value(4) ?? [],
+    fundingHistory: value(5) ?? [],
+    balanceHistory: value(6) ?? [],
     partial: errors.length > 0,
     errors,
     updatedAt: new Date().toISOString(),
