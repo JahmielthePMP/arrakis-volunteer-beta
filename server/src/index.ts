@@ -11,6 +11,7 @@ import cors from "cors";
 import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
+import { getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
 import { createPerpHistoryRegistry, findHistoryConnector } from "./venue-connectors.js";
@@ -2638,6 +2639,37 @@ app.get("/api/reference/orderbook", async (req, res) => {
     }
     console.error("Reference order book request failed:", error instanceof Error ? error.message : "unknown error");
     return res.status(502).json({ error: "Reference market data is temporarily unavailable." });
+  }
+});
+
+// Jupiter Perps is a Solana-native protocol. These endpoints expose public
+// market statistics and wallet-owned positions only; they never build or submit
+// transactions and are deliberately separate from the sandbox execution ledger.
+app.get("/api/solana/jupiter/markets", async (_req, res) => {
+  try {
+    const result = await getJupiterPerpsMarketStats();
+    return res.json({ ...result, source: "Jupiter Perps", note: "Live Solana perpetual market statistics. Read-only; no execution." });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Jupiter Perps error";
+    console.error("Jupiter Perps market request failed:", message);
+    return res.status(502).json({ error: "Jupiter Perps market data is temporarily unavailable.", detail: message, executionEnabled: false });
+  }
+});
+
+app.get("/api/solana/jupiter/positions", async (req, res) => {
+  const parsed = z.object({
+    walletAddress: z.string().trim().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/, "Provide a valid Solana public address."),
+  }).safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "A valid Solana walletAddress is required.", executionEnabled: false });
+  }
+  try {
+    const result = await getJupiterPerpsPositions(parsed.data.walletAddress);
+    return res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Jupiter Perps error";
+    console.error("Jupiter Perps positions request failed:", message);
+    return res.status(502).json({ error: "Jupiter Perps positions are temporarily unavailable.", detail: message, executionEnabled: false });
   }
 });
 
