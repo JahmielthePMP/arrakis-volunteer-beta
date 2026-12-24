@@ -1561,6 +1561,7 @@ function OrderBookPanel({ asset }) {
 function PhoenixPerpsWorkspace() {
   const [markets, setMarkets] = useState([]);
   const [selectedSymbol, setSelectedSymbol] = useState("");
+  const [marketSearch, setMarketSearch] = useState("");
   const [book, setBook] = useState(null);
   const [marketStatus, setMarketStatus] = useState("Loading Phoenix markets…");
   const [bookStatus, setBookStatus] = useState("Select a market to load its book.");
@@ -1615,14 +1616,16 @@ function PhoenixPerpsWorkspace() {
   }, [selectedSymbol]);
 
   const selectedMarket = markets.find((market) => market.symbol === selectedSymbol);
+  const visibleMarkets = markets.filter((market) => `${market.asset} ${market.symbol}`.toLowerCase().includes(marketSearch.trim().toLowerCase()));
   return (
     <section className="panel sandbox-orders-panel" style={{ marginBottom: 18 }}>
       <div className="sandbox-section-heading">
         <div><div className="eyebrow">SOLANA-NATIVE ORDER BOOK PERPS</div><h2>Phoenix</h2></div>
         <span className="sandbox-muted-pill">{marketStatus}</span>
       </div>
+      <input type="search" value={marketSearch} onChange={(event) => setMarketSearch(event.target.value)} placeholder="Search Phoenix markets…" aria-label="Search Phoenix markets" style={{ width: "100%", maxWidth: 360, marginBottom: 12 }} />
       <div className="sandbox-home-markets">
-        {markets.map((market) => (
+        {visibleMarkets.map((market) => (
           <button type="button" className="sandbox-home-market" key={market.symbol} onClick={() => setSelectedSymbol(market.symbol)} style={{ borderColor: selectedSymbol === market.symbol ? "#14F195" : undefined }}>
             <TokenIcon asset={market.asset} size={32} />
             <span className="sandbox-market-tab-copy"><strong>{market.asset}-PERP</strong><span>Phoenix · Solana mainnet</span></span>
