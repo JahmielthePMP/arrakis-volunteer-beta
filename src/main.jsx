@@ -2390,6 +2390,7 @@ function PacificaAccountPanel({ solanaWallet, accountData, status, selectedAsset
   const orders = Array.isArray(accountData?.openOrders) ? accountData.openOrders : [];
   const trades = Array.isArray(accountData?.trades) ? accountData.trades : [];
   const funding = Array.isArray(accountData?.fundingHistory) ? accountData.fundingHistory : [];
+  const balanceHistory = Array.isArray(accountData?.balanceHistory) ? accountData.balanceHistory : [];
   const balances = Array.isArray(info.spot_balances) ? info.spot_balances : [];
 
   async function cancelOrder(order) {
@@ -2466,6 +2467,13 @@ function PacificaAccountPanel({ solanaWallet, accountData, status, selectedAsset
             <tbody>{funding.map((item, index) => <tr key={item.id || `${item.symbol}-${item.created_at}-${index}`}>
               <td>{item.created_at ? new Date(item.created_at).toLocaleString() : "—"}</td><td>{item.symbol || "—"}</td><td>{usd(Number(item.amount ?? item.funding ?? 0))}</td><td>{item.rate == null ? "—" : `${money(Number(item.rate) * 100, 4)}%`}</td>
             </tr>)}</tbody></table></div>}
+          {balanceHistory.length > 0 && <>
+            <div className="sandbox-section-heading" style={{ marginTop: 16 }}><div><div className="eyebrow">BALANCE HISTORY</div><h4>{balanceHistory.length} account events</h4></div></div>
+            <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Type</th><th>Amount</th><th>Balance</th><th>Status</th></tr></thead>
+              <tbody>{balanceHistory.map((item, index) => <tr key={item.id || `${item.created_at}-${index}`}>
+                <td>{item.created_at ? new Date(item.created_at).toLocaleString() : "—"}</td><td>{item.type || item.event_type || "—"}</td><td>{item.amount == null ? "—" : usd(Number(item.amount))}</td><td>{item.balance == null ? "—" : usd(Number(item.balance))}</td><td>{item.status || "—"}</td>
+              </tr>)}</tbody></table></div>
+          </>}
         </>
       ) : <p className="muted small">{status}</p>}
       {actionStatus && <p className="sandbox-footnote" role="status" aria-live="polite">{actionStatus}</p>}
