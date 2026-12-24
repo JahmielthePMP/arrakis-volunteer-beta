@@ -3090,15 +3090,17 @@ app.post("/api/solana/pacifica/submit", async (req, res) => {
 });
 
 app.get("/api/solana/markets", async (_req, res) => {
-  const [jupiter, phoenix, velocity] = await Promise.allSettled([
+  const [jupiter, phoenix, velocity, pacifica] = await Promise.allSettled([
     getJupiterPerpsMarketStats(),
     getPhoenixPerpsMarkets(),
     getVelocityPerpsMarkets(),
+    getPacificaMarkets(),
   ]);
   const venues = {
     "jupiter-perps": jupiter.status === "fulfilled" ? "available" : "unavailable",
     phoenix: phoenix.status === "fulfilled" ? "available" : "unavailable",
     velocity: velocity.status === "fulfilled" ? "available" : "unavailable",
+    pacifica: pacifica.status === "fulfilled" ? "available" : "unavailable",
   };
   const phoenixLiveMarkets = phoenix.status === "fulfilled" ? phoenix.value.markets.map((market) => {
     const instrumentId = `${market.asset}-PERP`;
@@ -3154,6 +3156,25 @@ app.get("/api/solana/markets", async (_req, res) => {
         live: Number.isFinite(liveOracle),
       };
     }) : []),
+    ...(pacifica.status === "fulfilled" ? pacifica.value.markets.map((market) => {
+      const liveBook = liveFeedStore.get<Record<string, unknown>>({
+        venue: "pacifica", network: "mainnet", instrumentId: market.symbol, feed: "book",
+      })?.value;
+      const spread = liveBook && typeof liveBook === "object"
+        ? Number((liveBook as Record<string, unknown>).spreadBps)
+        : NaN;
+      const liveMark = liveFeedStore.get<number>({
+        venue: "pacifica", network: "mainnet", instrumentId: market.symbol, feed: "mark",
+      })?.value;
+      return {
+        ...market,
+        markPrice: Number.isFinite(liveMark) ? liveMark : market.markPrice,
+        spreadBps: Number.isFinite(spread) ? spread : null,
+        priceBasis: "mark",
+        referencePrice: Number.isFinite(liveMark) ? liveMark : market.markPrice,
+        live: Number.isFinite(liveMark),
+      };
+    }) : []),
   ];
   const phoenixConnection = liveFeeds.health().find((entry) => entry.key === "phoenix:mainnet:BTC,ETH,SOL") ?? null;
   return res.json({
@@ -3166,6 +3187,7 @@ app.get("/api/solana/markets", async (_req, res) => {
       "jupiter-perps": { marketData: true, walletPositions: true, marketOrders: true, limitOrders: false, takeProfitStopLoss: true, closePosition: true, walletSignatureRequired: true },
       phoenix: { marketData: true, orderBook: true, historicalCandles: true, walletPositions: true, openOrders: true, tradeHistory: true, limitOrders: true, marketOrders: false, takeProfitStopLoss: true, orderCancellation: false, walletSignatureRequired: true },
       velocity: { marketData: true, oraclePrice: true, orderBook: true, recentTrades: true, historicalCandles: true, walletPositions: false, execution: false },
+      pacifica: { marketData: true, markAndOracle: true, orderBook: true, recentTrades: true, historicalCandles: true, walletPositions: true, openOrders: true, marketOrders: true, limitOrders: true, stopOrders: true, cancelOrders: true, positionTakeProfitStopLoss: true, walletMessageSignatureRequired: true },
     },
     partial: Object.values(venues).some((status) => status !== "available"),
     updatedAt: new Date().toISOString(),
