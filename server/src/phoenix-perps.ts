@@ -166,7 +166,7 @@ export async function getPhoenixPerpsCandles(
     enableCache: "true",
   });
   const payload = objectValue(await phoenixGet<unknown>(
-    `/v1/candles_v2/${encodeURIComponent(symbol)}?${query}`,
+    `/v1/candles_v2/${encodeURIComponent(`${symbol}-PERP`)}?${query}`,
   ));
   const bars = Array.isArray(payload.bars) ? payload.bars.map(objectValue) : [];
   const normalized = bars.flatMap((bar) => {
@@ -209,7 +209,7 @@ export async function getPhoenixPerpsCandles(
     network: "mainnet",
     chain: "solana",
     instrumentKind: "perpetual",
-    symbol,
+    symbol: `${symbol}-PERP`,
     timeframe,
     priceBasis: hasCompleteMarkSeries ? "mark" : "trade",
     candles,
