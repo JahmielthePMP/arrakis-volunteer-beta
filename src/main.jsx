@@ -283,7 +283,7 @@ function SolChart({ asset = 'SOL' }) {
   const [timeframe, setTimeframe] = useState('1h')
   const [range, setRange] = useState('1W')
   const [chartSource, setChartSource] = useState(asset === 'BNB' ? 'binance' : 'phoenix')
-  const activeChartSource = chartSource === 'phoenix' && asset !== 'BNB' ? 'phoenix' : 'binance'
+  const activeChartSource = chartSource !== 'binance' && asset !== 'BNB' ? chartSource : 'binance'
   const timeframeRef = useRef(timeframe)
   const firstMeasureRef = useRef(null)
   const priceLinesRef = useRef([])
@@ -296,7 +296,7 @@ function SolChart({ asset = 'SOL' }) {
   const [drawings, setDrawings] = useState(0)
 
   useEffect(() => { toolRef.current = tool }, [tool])
-  useEffect(() => { if (asset === 'BNB' && chartSource === 'phoenix') setChartSource('binance') }, [asset, chartSource])
+  useEffect(() => { if (asset === 'BNB' && chartSource !== 'binance') setChartSource('binance') }, [asset, chartSource])
   useEffect(() => { timeframeRef.current = timeframe }, [timeframe])
 
   useEffect(() => {
@@ -364,12 +364,13 @@ function SolChart({ asset = 'SOL' }) {
   useEffect(() => {
     let cancelled = false
     async function loadCandles() {
-      setChartStatus(activeChartSource === 'phoenix' ? 'Loading Phoenix perpetual candles' : 'Loading Binance spot reference candles')
+      setChartStatus(activeChartSource === 'phoenix' ? 'Loading Phoenix perpetual candles' : activeChartSource === 'velocity' ? 'Loading Velocity oracle candles' : 'Loading Binance spot reference candles')
       try {
         const endTime = Date.now()
         let candles = []
         let statusText = ''
         const usePhoenix = activeChartSource === 'phoenix'
+        const useVelocity = activeChartSource === 'velocity'
         if (usePhoenix) {
           const rangeIntervals = { '1W': '1h', '1M': '4h', '3M': '4h', '6M': '1d', '1Y': '1d', '3Y': '1d', '5Y': '1d', '7Y': '1d', 'ALL': '1d' }
           const rangeDurations = { '1W': 7, '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '3Y': 365 * 3, '5Y': 365 * 5, '7Y': 365 * 7 }
@@ -386,6 +387,24 @@ function SolChart({ asset = 'SOL' }) {
             open: Number(row.open), high: Number(row.high), low: Number(row.low), close: Number(row.close),
           })).filter((row) => Number.isFinite(row.time) && Number.isFinite(row.open) && Number.isFinite(row.high) && Number.isFinite(row.low) && Number.isFinite(row.close))
           statusText = `Phoenix perpetual ${payload.priceBasis} · ${candles.length} candles`
+        } else if (useVelocity) {
+          const rangeResolutions = { '1W': '60', '1M': '240', '3M': '240', '6M': 'D', '1Y': 'D', '3Y': 'W', '5Y': 'W', '7Y': 'M', 'ALL': 'M' }
+          const rangeDurations = { '1W': 7, '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '3Y': 365 * 3, '5Y': 365 * 5, '7Y': 365 * 7 }
+          const intervalMs = { '1m': 60000, '5m': 300000, '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000, '1w': 604800000 }
+          const intervalResolutions = { '1m': '1', '5m': '5', '15m': '15', '1h': '60', '4h': '240', '1d': 'D', '1w': 'W' }
+          const selectedResolution = range ? rangeResolutions[range] : intervalResolutions[timeframe]
+          const minimumStart = 1668470400
+          const requestedStart = range === 'ALL' ? minimumStart : range ? Math.floor((endTime - rangeDurations[range] * 24 * 60 * 60 * 1000) / 1000) : Math.floor((endTime - 200 * (intervalMs[timeframe] || 3600000)) / 1000)
+          const startTs = Math.max(minimumStart, requestedStart)
+          const endTs = Math.floor(endTime / 1000)
+          const params = new URLSearchParams({ market: asset, resolution: selectedResolution, startTs: String(startTs), endTs: String(endTs), limit: '1000' })
+          const response = await apiFetch(`${API_BASE}/api/solana/velocity/candles?${params.toString()}`, { cache: 'no-store' })
+          const payload = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(payload.error || 'Velocity candle request failed.')
+          candles = (Array.isArray(payload.candles) ? payload.candles : []).map((row) => ({
+            time: Number(row.time), open: Number(row.open), high: Number(row.high), low: Number(row.low), close: Number(row.close),
+          })).filter((row) => Number.isFinite(row.time) && Number.isFinite(row.open) && Number.isFinite(row.high) && Number.isFinite(row.low) && Number.isFinite(row.close))
+          statusText = `Velocity oracle candles · ${candles.length} · ${candles.length ? new Date(candles[0].time * 1000).toLocaleDateString() : "no coverage"} onward`
         } else {
           const rangeIntervals = { '1W': '1h', '1M': '4h', '3M': '1d', '6M': '1d', '1Y': '1d', '3Y': '1w', '5Y': '1w', '7Y': '1w', 'ALL': '1M' }
           const rangeDurations = { '1W': 7, '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '3Y': 365 * 3, '5Y': 365 * 5, '7Y': 365 * 7 }
