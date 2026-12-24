@@ -52,7 +52,7 @@ export async function getPhoenixPerpsMarkets() {
     const symbol = marketSymbol(row);
     const asset = marketAsset(symbol, row);
     const status = String(row.marketStatus ?? row.status ?? "active").toLowerCase();
-    return symbol && PHOENIX_MAJOR_ASSETS.has(asset) && !["inactive", "delisted", "halted", "disabled"].includes(status);
+    return symbol && PHOENIX_MAJOR_ASSETS.has(asset) && !["inactive", "delisted", "halted", "disabled", "paused", "closed", "tombstoned", "uninitialized"].includes(status);
   });
 
   const results = await Promise.allSettled(listed.map(async (row) => {
@@ -391,8 +391,11 @@ export async function buildPhoenixLimitOrderTransaction(input: PhoenixLimitOrder
 
   const marketResponse = await getPhoenixPerpsMarkets();
   const market = marketResponse.markets.find((item) => item.asset === input.asset);
-  if (!market || market.status.toLowerCase() !== "active") {
-    throw new Error("This Phoenix perpetual market is not currently active.");
+  if (!market || !["active", "postonly"].includes(market.status.toLowerCase())) {
+    throw new Error("This Phoenix perpetual market is not currently accepting orders.");
+  }
+  if (market.status.toLowerCase() === "postonly" && !input.postOnly) {
+    throw new Error("This Phoenix market is post-only; enable the post-only option to place a limit order.");
   }
   const baseLotsDecimals = market.baseLotsDecimals;
   if (baseLotsDecimals === null || baseLotsDecimals === undefined || baseLotsDecimals < 0 || baseLotsDecimals > 12) {
