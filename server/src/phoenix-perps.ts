@@ -363,6 +363,8 @@ export interface PhoenixLimitOrderInput {
   leverage: number;
   limitPrice: number;
   postOnly: boolean;
+  takeProfitUsd?: string;
+  stopLossUsd?: string;
 }
 
 function usdcToBaseUnits(value: string): string {
@@ -407,6 +409,16 @@ export async function buildPhoenixLimitOrderTransaction(input: PhoenixLimitOrder
     throw new Error("Order size is below the minimum supported base-lot precision.");
   }
   const collateralUnits = usdcToBaseUnits(input.collateralUsdc);
+  const takeProfit = input.takeProfitUsd ? Number(input.takeProfitUsd) : null;
+  const stopLoss = input.stopLossUsd ? Number(input.stopLossUsd) : null;
+  if (takeProfit !== null && (!Number.isFinite(takeProfit) || takeProfit <= 0)) throw new Error("Take-profit price must be greater than zero.");
+  if (stopLoss !== null && (!Number.isFinite(stopLoss) || stopLoss <= 0)) throw new Error("Stop-loss price must be greater than zero.");
+  if (input.side === "long" && ((takeProfit !== null && takeProfit <= input.limitPrice) || (stopLoss !== null && stopLoss >= input.limitPrice))) {
+    throw new Error("For a long limit order, take profit must be above and stop loss below the limit price.");
+  }
+  if (input.side === "short" && ((takeProfit !== null && takeProfit >= input.limitPrice) || (stopLoss !== null && stopLoss <= input.limitPrice))) {
+    throw new Error("For a short limit order, take profit must be below and stop loss above the limit price.");
+  }
   const request = {
     authority: input.walletAddress,
     feePayer: input.walletAddress,
@@ -421,6 +433,10 @@ export async function buildPhoenixLimitOrderTransaction(input: PhoenixLimitOrder
     allowCrossAndIsolatedForAsset: true,
     targetLeverage: input.leverage,
     transferSpotCollateralAmounts: { USDC: Number(collateralUnits) },
+    tpSl: takeProfit !== null || stopLoss !== null ? {
+      takeProfitTriggerPrice: takeProfit,
+      stopLossTriggerPrice: stopLoss,
+    } : null,
   };
 
   const response = await fetch(`${PHOENIX_API}/v1/ix/place-isolated-limit-order`, {
