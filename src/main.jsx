@@ -283,6 +283,7 @@ function SolChart({ asset = 'SOL' }) {
   const [timeframe, setTimeframe] = useState('1h')
   const [range, setRange] = useState('1W')
   const [chartSource, setChartSource] = useState(asset === 'BNB' ? 'binance' : 'phoenix')
+  const activeChartSource = chartSource === 'phoenix' && asset !== 'BNB' ? 'phoenix' : 'binance'
   const timeframeRef = useRef(timeframe)
   const firstMeasureRef = useRef(null)
   const priceLinesRef = useRef([])
@@ -295,6 +296,7 @@ function SolChart({ asset = 'SOL' }) {
   const [drawings, setDrawings] = useState(0)
 
   useEffect(() => { toolRef.current = tool }, [tool])
+  useEffect(() => { if (asset === 'BNB' && chartSource === 'phoenix') setChartSource('binance') }, [asset, chartSource])
   useEffect(() => { timeframeRef.current = timeframe }, [timeframe])
 
   useEffect(() => {
@@ -362,12 +364,12 @@ function SolChart({ asset = 'SOL' }) {
   useEffect(() => {
     let cancelled = false
     async function loadCandles() {
-      setChartStatus(chartSource === 'phoenix' && asset !== 'BNB' ? 'Loading Phoenix perpetual candles' : 'Loading Binance spot reference candles')
+      setChartStatus(activeChartSource === 'phoenix' ? 'Loading Phoenix perpetual candles' : 'Loading Binance spot reference candles')
       try {
         const endTime = Date.now()
         let candles = []
         let statusText = ''
-        const usePhoenix = chartSource === 'phoenix' && asset !== 'BNB'
+        const usePhoenix = activeChartSource === 'phoenix'
         if (usePhoenix) {
           const rangeIntervals = { '1W': '1h', '1M': '4h', '3M': '4h', '6M': '1d', '1Y': '1d', '3Y': '1d', '5Y': '1d', '7Y': '1d', 'ALL': '1d' }
           const rangeDurations = { '1W': 7, '1M': 30, '3M': 90, '6M': 180, '1Y': 365, '3Y': 365 * 3, '5Y': 365 * 5, '7Y': 365 * 7 }
@@ -422,7 +424,7 @@ function SolChart({ asset = 'SOL' }) {
     loadCandles()
     const timer = setInterval(loadCandles, 15000)
     return () => { cancelled = true; clearInterval(timer) }
-  }, [timeframe, asset, range, chartSource])
+  }, [timeframe, asset, range, chartSource, activeChartSource])
 
   useEffect(() => {
     candleRef.current?.applyOptions({ visible: chartType === 'candles' })
@@ -441,10 +443,14 @@ function SolChart({ asset = 'SOL' }) {
   return (
     <section className="panel chart-panel">
       <div className="panel-heading chart-heading">
-        <div><div className="eyebrow">MARKET CHART</div><h2>{asset} / USDT</h2><p className="muted small">Binance spot reference (not perpetual mark or execution price) · Sandbox settlement</p></div>
+        <div><div className="eyebrow">MARKET CHART</div><h2>{asset} / USDT</h2><p className="muted small">{activeChartSource === 'phoenix' ? 'Phoenix Solana perpetual candles · mark series when supplied' : 'Binance spot reference (not perpetual mark or execution price)'} · Sandbox execution remains separate</p></div>
         <div style={{ display: 'grid', gap: 7, justifyItems: 'end' }}>
-          <div className="timeframes" aria-label="Historical range">{['1W', '1M', '3M', '6M', '1Y', '3Y', '5Y', '7Y', 'ALL'].map((item) => <button key={item} type="button" className={range === item ? 'timeframe active' : 'timeframe'} onClick={() => { setRange(item); setTimeframe(({ '1W': '1h', '1M': '4h', '3M': '1d', '6M': '1d', '1Y': '1d', '3Y': '1w', '5Y': '1w', '7Y': '1w', 'ALL': '1M' })[item]); }}>{item}</button>)}</div>
-          <div className="timeframes" aria-label="Candle interval">{['1m', '5m', '15m', '1h', '4h', '1d', '1w'].map((frame) => <button key={frame} type="button" className={!range && timeframe === frame ? 'timeframe active' : 'timeframe'} onClick={() => { setRange(null); setTimeframe(frame); }}>{frame}</button>)}</div>
+          <div className="timeframes" aria-label="Chart data source">
+            <button type="button" className={activeChartSource === 'phoenix' ? 'timeframe active' : 'timeframe'} disabled={asset === 'BNB'} onClick={() => { setChartSource('phoenix'); setRange('1W'); setTimeframe('1h'); }}>Phoenix Perp</button>
+            <button type="button" className={activeChartSource === 'binance' ? 'timeframe active' : 'timeframe'} onClick={() => { setChartSource('binance'); setRange('1W'); setTimeframe('1h'); }}>Binance Spot</button>
+          </div>
+          <div className="timeframes" aria-label="Historical range">{['1W', '1M', '3M', '6M', '1Y', '3Y', '5Y', '7Y', 'ALL'].map((item) => <button key={item} type="button" className={range === item ? 'timeframe active' : 'timeframe'} onClick={() => { setRange(item); setTimeframe(activeChartSource === 'phoenix' ? ({ '1W': '1h', '1M': '4h', '3M': '4h', '6M': '1d', '1Y': '1d', '3Y': '1d', '5Y': '1d', '7Y': '1d', 'ALL': '1d' })[item] : ({ '1W': '1h', '1M': '4h', '3M': '1d', '6M': '1d', '1Y': '1d', '3Y': '1w', '5Y': '1w', '7Y': '1w', 'ALL': '1M' })[item]); }}>{item}</button>)}</div>
+          <div className="timeframes" aria-label="Candle interval">{(activeChartSource === 'phoenix' ? ['1m', '5m', '15m', '1h', '4h', '1d'] : ['1m', '5m', '15m', '1h', '4h', '1d', '1w']).map((frame) => <button key={frame} type="button" className={!range && timeframe === frame ? 'timeframe active' : 'timeframe'} onClick={() => { setRange(null); setTimeframe(frame); }}>{frame}</button>)}</div>
         </div>
       </div>
       <div className="arrakis-chart-toolbar" role="toolbar" aria-label="Chart tools">
@@ -453,7 +459,7 @@ function SolChart({ asset = 'SOL' }) {
       </div>
       <div className="chart-canvas" ref={containerRef} />
       {measurement && <div className="arrakis-measure-readout">{measurement.pending ? `Ruler start: ${money(measurement.startPrice, 4)} · select an end point` : `Move ${measurement.delta >= 0 ? '+' : ''}${money(measurement.delta, 4)} (${measurement.percent >= 0 ? '+' : ''}${money(measurement.percent, 2)}%) · ${money(measurement.startPrice, 4)} → ${money(measurement.endPrice, 4)} · approx. ${measurement.bars ?? '—'} bars`} <button type="button" onClick={() => { setMeasurement(null); firstMeasureRef.current = null }}>Dismiss</button></div>}
-      <div className="chart-footnote"><span className="live-dot" />{chartStatus}<span className="muted"> · {drawings} horizontal level(s) · Binance spot candles · not a perpetual mark, oracle or execution price</span></div>
+      <div className="chart-footnote"><span className="live-dot" />{chartStatus}<span className="muted"> · {drawings} horizontal level(s) · {activeChartSource === "phoenix" ? "Phoenix perpetual candles" : "Binance spot candles"} · {activeChartSource === "phoenix" ? "mark series where available" : "not a perpetual mark or execution price"}</span></div>
     </section>
   )
 }
