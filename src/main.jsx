@@ -3512,8 +3512,9 @@ function getSolanaStandardWallets() {
   const register = (wallet) => {
     if (!wallet || !wallet.features || !Array.isArray(wallet.chains)) return;
     const supportsMainnet = wallet.chains.includes("solana:mainnet");
-    const canSign = Boolean(wallet.features["solana:signAndSendTransaction"]);
-    if (supportsMainnet && canSign) wallets.set(wallet.name, wallet);
+    const canSignTransaction = Boolean(wallet.features["solana:signAndSendTransaction"]);
+    const canSignMessage = Boolean(wallet.features["solana:signMessage"]);
+    if (supportsMainnet && (canSignTransaction || canSignMessage)) wallets.set(wallet.name, wallet);
   };
   const onRegister = (event) => {
     if (typeof event.detail === "function") event.detail(register);
@@ -3606,8 +3607,9 @@ function SolanaWalletControl({ onWalletChange = () => {} }) {
         setAccount(selected);
         setAddress(selected.address);
         const canSign = Boolean(standardWallet.features["solana:signAndSendTransaction"]);
-        setStatus(canSign ? `Connected · ${standardWallet.name} · signing available` : "Connected · read-only");
-        onWalletChange({ address: selected.address, wallet: standardWallet, account: selected, walletName: standardWallet.name, canSign });
+        const canSignMessage = Boolean(standardWallet.features["solana:signMessage"]);
+        setStatus(canSign || canSignMessage ? `Connected · ${standardWallet.name} · signing available` : "Connected · read-only");
+        onWalletChange({ address: selected.address, wallet: standardWallet, account: selected, walletName: standardWallet.name, canSign, canSignMessage });
         return;
       }
 
