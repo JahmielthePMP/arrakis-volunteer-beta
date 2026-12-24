@@ -476,3 +476,37 @@ export async function buildPhoenixLimitOrderTransaction(input: PhoenixLimitOrder
     note: "Unsigned Phoenix limit-order transaction. The connected wallet must explicitly sign and submit it.",
   };
 }
+
+
+export async function buildPhoenixTraderRegistration(walletAddress: string) {
+  const response = await fetch(`${PHOENIX_API}/v1/exchange/build-register-ixs`, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ traderAuthority: walletAddress, txFeePayer: walletAddress }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  const payload = objectValue(await response.json().catch(() => ({})));
+  if (!response.ok) {
+    const detail = typeof payload.error === "string" ? payload.error : `HTTP ${response.status}`;
+    throw new Error(`Phoenix could not prepare trader registration: ${detail}`);
+  }
+  if (!Array.isArray(payload.instructions) || payload.instructions.length === 0) {
+    throw new Error("Phoenix returned no trader registration instructions.");
+  }
+  const transaction = await buildUnsignedLegacyTransaction(payload.instructions as PhoenixInstructionDto[], walletAddress);
+  return {
+    venue: "phoenix",
+    network: "mainnet",
+    chain: "solana",
+    traderPda: typeof payload.traderPda === "string" ? payload.traderPda : null,
+    traderOnboarder: typeof payload.traderOnboarder === "string" ? payload.traderOnboarder : null,
+    maxPositions: numberOrNull(payload.maxPositions),
+    includeRegisterTrader: payload.includeRegisterTrader === true,
+    transaction,
+    ...transaction,
+    signingRequired: true,
+    walletSubmissionSupported: true,
+    executionEnabled: false,
+    note: "Unsigned Phoenix trader registration transaction. Registration may require SOL for rent and network fees; the connected wallet must explicitly approve it.",
+  };
+}
