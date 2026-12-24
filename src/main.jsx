@@ -2416,6 +2416,168 @@ function PacificaAccountPanel({ solanaWallet, accountData, status, selectedAsset
   );
 }
 
+function PacificaPerpsWorkspace({ solanaWallet }) {
+  const [markets, setMarkets] = useState([]);
+  const [selectedAsset, setSelectedAsset] = useState("SOL");
+  const [livePrice, setLivePrice] = useState(null);
+  const [book, setBook] = useState(null);
+  const [bookStatus, setBookStatus] = useState("Connecting to Pacifica WebSocket…");
+  const [trades, setTrades] = useState([]);
+  const [tradesStatus, setTradesStatus] = useState("Loading recent trades…");
+  const [accountData, setAccountData] = useState(null);
+  const [accountStatus, setAccountStatus] = useState("Connect a wallet to load your Pacifica account.");
+  const [marketStatus, setMarketStatus] = useState("Loading Pacifica markets…");
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const lastBookRestRef = useRef(0);
+  const lastTradesRestRef = useRef(0);
+  const walletAddress = solanaWallet?.address || "";
+  const selectedMarket = markets.find((market) => market.symbol === selectedAsset) || { symbol: selectedAsset, asset: selectedAsset, markPrice: null, midPrice: null };
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadMarkets() {
+      try {
+        const response = await apiFetch(`${API_BASE}/api/solana/pacifica/markets`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Pacifica market data unavailable.");
+        if (cancelled) return;
+        setMarkets(Array.isArray(payload.markets) ? payload.markets : []);
+        setMarketStatus(`${payload.markets?.length || 0} Pacifica perpetual markets`);
+      } catch (error) {
+        if (!cancelled) setMarketStatus(error instanceof Error ? error.message : "Pacifica markets unavailable.");
+      }
+    }
+    loadMarkets();
+    const timer = setInterval(loadMarkets, 30000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadLive() {
+      try {
+        const query = new URLSearchParams({ market: selectedAsset });
+        const response = await apiFetch(`${API_BASE}/api/solana/pacifica/live?${query}`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Pacifica live market data unavailable.");
+        if (cancelled) return;
+        const readValue = (entry) => entry?.health === "live" ? entry.value : null;
+        const mark = readValue(payload.price?.mark);
+        const oracle = readValue(payload.price?.oracle);
+        const fundingRate = readValue(payload.price?.funding);
+        const openInterest = readValue(payload.price?.openInterest);
+        const volume24h = readValue(payload.price?.volume24h);
+        setLivePrice({ mark, oracle, fundingRate, openInterest, volume24h });
+        if (payload.book?.health === "live" && payload.book.value) {
+          setBook(payload.book.value);
+          setBookStatus("Live WebSocket");
+        } else if (Date.now() - lastBookRestRef.current > 5000) {
+          lastBookRestRef.current = Date.now();
+          const fallback = await apiFetch(`${API_BASE}/api/solana/pacifica/orderbook?${new URLSearchParams({ market: selectedAsset, aggLevel: "10" })}`, { cache: "no-store" });
+          const fallbackPayload = await fallback.json().catch(() => ({}));
+          if (!fallback.ok) throw new Error(fallbackPayload.error || "Pacifica order book unavailable.");
+          if (cancelled) return;
+          setBook(fallbackPayload);
+          setBookStatus("REST snapshot · WebSocket reconnecting");
+        }
+        if (payload.trades?.health === "live" && payload.trades.value?.trades) {
+          setTrades(payload.trades.value.trades);
+          setTradesStatus(`${payload.trades.value.count || payload.trades.value.trades.length} live trades`);
+        } else if (Date.now() - lastTradesRestRef.current > 10000) {
+          lastTradesRestRef.current = Date.now();
+          const tradeResponse = await apiFetch(`${API_BASE}/api/solana/pacifica/trades?${new URLSearchParams({ market: selectedAsset })}`, { cache: "no-store" });
+          const tradePayload = await tradeResponse.json().catch(() => ({}));
+          if (tradeResponse.ok && !cancelled) {
+            setTrades(Array.isArray(tradePayload.trades) ? tradePayload.trades : []);
+            setTradesStatus(`${tradePayload.count || 0} recent trades · REST`);
+          }
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setBookStatus(error instanceof Error ? error.message : "Pacifica WebSocket unavailable.");
+        }
+      }
+    }
+    loadLive();
+    const timer = setInterval(loadLive, 1500);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [selectedAsset]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!walletAddress) {
+      setAccountData(null);
+      setAccountStatus("Connect a wallet to load your Pacifica account.");
+      return undefined;
+    }
+    async function loadAccount() {
+      try {
+        const query = new URLSearchParams({ walletAddress });
+        const response = await apiFetch(`${API_BASE}/api/solana/pacifica/account?${query}`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Pacifica account data unavailable.");
+        if (cancelled) return;
+        setAccountData(payload);
+        setAccountStatus(payload.partial ? "Account loaded · partial history" : "Account synced");
+      } catch (error) {
+        if (!cancelled) setAccountStatus(error instanceof Error ? error.message : "Pacifica account data unavailable.");
+      }
+    }
+    loadAccount();
+    const timer = setInterval(loadAccount, 15000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [walletAddress, refreshNonce]);
+
+  const displayMarket = { ...selectedMarket, markPrice: livePrice?.mark ?? selectedMarket.markPrice, oraclePrice: livePrice?.oracle ?? selectedMarket.oraclePrice };
+  const bids = book?.bids || [];
+  const asks = book?.asks || [];
+
+  return (
+    <section className="panel sandbox-orders-panel" style={{ marginBottom: 18, padding: 16 }}>
+      <div className="sandbox-section-heading">
+        <div><div className="eyebrow">SOLANA PERPETUAL VENUE</div><h3>Pacifica</h3></div>
+        <span className="sandbox-muted-pill">{marketStatus}</span>
+      </div>
+      <label className="field-label" style={{ maxWidth: 180 }}>Market
+        <select value={selectedAsset} onChange={(event) => setSelectedAsset(event.target.value)}>
+          {["BTC", "ETH", "SOL"].map((asset) => <option key={asset} value={asset}>{asset}-PERP</option>)}
+        </select>
+      </label>
+      <div className="sandbox-stats-grid" style={{ margin: "12px 0" }}>
+        <div><span className="muted tiny">Mark price</span><strong>{displayMarket.markPrice == null ? "—" : usd(displayMarket.markPrice)}</strong></div>
+        <div><span className="muted tiny">Oracle price</span><strong>{displayMarket.oraclePrice == null ? "—" : usd(displayMarket.oraclePrice)}</strong></div>
+        <div><span className="muted tiny">Funding</span><strong>{displayMarket.fundingRate == null ? "—" : `${money(displayMarket.fundingRate * 100, 4)}%`}</strong></div>
+        <div><span className="muted tiny">Open interest</span><strong>{displayMarket.openInterestUsd == null ? "—" : usd(displayMarket.openInterestUsd)}</strong></div>
+        <div><span className="muted tiny">24h volume</span><strong>{displayMarket.volume24hUsd == null ? "—" : usd(displayMarket.volume24hUsd)}</strong></div>
+        <div><span className="muted tiny">Max leverage</span><strong>{displayMarket.maxLeverage == null ? "—" : `${displayMarket.maxLeverage}x`}</strong></div>
+      </div>
+      <div className="sandbox-section-heading" style={{ marginTop: 12 }}>
+        <div><div className="eyebrow">LIVE ORDER BOOK</div><h4>{selectedAsset}-PERP</h4></div>
+        <span className="sandbox-muted-pill">{bookStatus}</span>
+      </div>
+      {book ? <>
+        <div className="sandbox-stats-grid" style={{ margin: "8px 0" }}>
+          <div><span className="muted tiny">Best bid</span><strong>{book.bestBid == null ? "—" : usd(book.bestBid)}</strong></div>
+          <div><span className="muted tiny">Best ask</span><strong>{book.bestAsk == null ? "—" : usd(book.bestAsk)}</strong></div>
+          <div><span className="muted tiny">Spread</span><strong>{book.spreadBps == null ? "—" : `${money(book.spreadBps, 2)} bps`}</strong></div>
+        </div>
+        <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Bid</th><th>Bid size</th><th>Ask</th><th>Ask size</th></tr></thead>
+          <tbody>{Array.from({ length: 8 }, (_, index) => <tr key={index}>
+            <td className="positive">{bids[index] ? usd(bids[index].price) : "—"}</td><td>{bids[index] ? money(bids[index].size, 5) : "—"}</td>
+            <td className="negative">{asks[index] ? usd(asks[index].price) : "—"}</td><td>{asks[index] ? money(asks[index].size, 5) : "—"}</td>
+          </tr>)}</tbody></table></div>
+      </> : <p className="muted small">{bookStatus}</p>}
+      <div className="sandbox-section-heading" style={{ marginTop: 16 }}><div><div className="eyebrow">RECENT MARKET TRADES</div><h4>{tradesStatus}</h4></div></div>
+      {trades.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Side</th><th>Price</th><th>Amount</th><th>Cause</th></tr></thead>
+        <tbody>{trades.slice(0, 20).map((trade, index) => <tr key={trade.id || trade.eventType || `${trade.timestamp || trade.createdAt}-${index}`}>
+          <td>{trade.timestamp || trade.createdAt ? new Date(trade.timestamp || trade.createdAt).toLocaleTimeString() : "—"}</td><td className={String(trade.side).toLowerCase().includes("bid") || String(trade.side).toLowerCase().includes("buy") ? "positive" : "negative"}>{trade.side}</td><td>{usd(Number(trade.price))}</td><td>{money(Number(trade.amount), 5)}</td><td>{trade.cause || "normal"}</td>
+        </tr>)}</tbody></table></div> : <p className="muted small">{tradesStatus}</p>}
+      <PacificaOrderTicket solanaWallet={solanaWallet} selectedMarket={displayMarket} onSelectMarket={setSelectedAsset} onSubmitted={() => setRefreshNonce((value) => value + 1)} />
+      <PacificaAccountPanel solanaWallet={solanaWallet} accountData={accountData} status={accountStatus} selectedAsset={selectedAsset} onRefresh={() => setRefreshNonce((value) => value + 1)} />
+    </section>
+  );
+}
+
 function VelocityPerpsWorkspace() {
   const [markets, setMarkets] = useState([]);
   const [selectedAsset, setSelectedAsset] = useState("SOL");
