@@ -20,7 +20,7 @@ async function pacificaGet<T>(path: string): Promise<T> {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   const payload = objectValue(await response.json().catch(() => ({})));
-  if (!response.ok || payload.success === false) {
+  if (!response.ok || payload.success === false || (typeof payload.error === "string" && payload.error.length > 0)) {
     const detail = typeof payload.error === "string" ? payload.error : `HTTP ${response.status}`;
     throw new Error(`Pacifica API request failed: ${detail}`);
   }
