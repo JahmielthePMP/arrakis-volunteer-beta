@@ -1801,6 +1801,125 @@ function VelocityPerpsWorkspace() {
   );
 }
 
+function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
+  const [asset, setAsset] = useState("SOL");
+  const [side, setSide] = useState("long");
+  const [collateral, setCollateral] = useState("25");
+  const [leverage, setLeverage] = useState("2");
+  const [preview, setPreview] = useState(null);
+  const [status, setStatus] = useState("Connect a Solana mainnet wallet to prepare a live order.");
+  const [busy, setBusy] = useState(false);
+  const walletAddress = solanaWallet?.address || "";
+  const signingFeature = solanaWallet?.wallet?.features?.["solana:signAndSendTransaction"];
+  const canSign = Boolean(walletAddress && solanaWallet?.account && signingFeature?.signAndSendTransaction);
+
+  async function buildQuote() {
+    if (!walletAddress) {
+      setStatus("Connect your Solana wallet first.");
+      return;
+    }
+    setBusy(true);
+    setPreview(null);
+    setStatus("Requesting a live Jupiter quote…");
+    try {
+      const response = await apiFetch(`${API_BASE}/api/solana/jupiter/open-position`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ walletAddress, asset, side, collateralUsdc: collateral, leverage }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || "Jupiter could not quote this order.");
+      setPreview(payload);
+      setStatus("Quote ready · no funds have moved.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not build a Jupiter quote.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signAndSubmit() {
+    if (!preview?.serializedTxBase64 || !canSign) {
+      setStatus("A Wallet Standard Solana mainnet signing wallet is required.");
+      return;
+    }
+    setBusy(true);
+    setStatus("Waiting for wallet approval…");
+    try {
+      const binary = atob(preview.serializedTxBase64);
+      const transaction = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+      const result = await signingFeature.signAndSendTransaction({
+        account: solanaWallet.account,
+        chain: "solana:mainnet",
+        transaction,
+        options: { commitment: "confirmed" },
+      });
+      const rawSignature = result?.signature;
+      const signature = typeof rawSignature === "string"
+        ? rawSignature
+        : rawSignature ? encodeSolanaBase58(rawSignature) : "";
+      if (!signature) throw new Error("The wallet did not return a transaction signature.");
+      setPreview(null);
+      setStatus(`Submitted to Solana mainnet · ${signature}`);
+      onSubmitted(signature);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "The wallet did not submit the transaction.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const quote = preview?.quote;
+  return (
+    <section className="panel" style={{ marginTop: 16, padding: 16 }}>
+      <div className="sandbox-section-heading">
+        <div><div className="eyebrow">LIVE MAINNET · WALLET-SIGNED</div><h3>Open Jupiter position</h3></div>
+        <span className="sandbox-muted-pill">1% max slippage</span>
+      </div>
+      <div className="trade-ticket-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(130px,1fr))", gap: 10 }}>
+        <label className="field-label">Market
+          <select value={asset} onChange={(event) => { setAsset(event.target.value); setPreview(null); }}>
+            <option value="SOL">SOL-PERP</option><option value="BTC">BTC-PERP</option><option value="ETH">ETH-PERP</option>
+          </select>
+        </label>
+        <label className="field-label">Side
+          <select value={side} onChange={(event) => { setSide(event.target.value); setPreview(null); }}>
+            <option value="long">Long</option><option value="short">Short</option>
+          </select>
+        </label>
+        <label className="field-label">Collateral · USDC
+          <input type="number" min="1" max="10000" step="0.01" value={collateral} onChange={(event) => { setCollateral(event.target.value); setPreview(null); }} />
+        </label>
+        <label className="field-label">Leverage
+          <select value={leverage} onChange={(event) => { setLeverage(event.target.value); setPreview(null); }}>
+            {["1.5", "2", "3", "5", "10", "20"].map((value) => <option key={value} value={value}>{value}x</option>)}
+          </select>
+        </label>
+      </div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+        <button type="button" className="button button-secondary" disabled={!walletAddress || busy} onClick={buildQuote}>{busy ? "Working…" : "Get live quote"}</button>
+        <button type="button" className="button button-primary" disabled={!canSign || !preview || busy} onClick={signAndSubmit}>{busy ? "Waiting…" : "Sign & submit in wallet"}</button>
+      </div>
+      {quote && (
+        <div style={{ marginTop: 14, padding: 12, border: "1px solid var(--sandbox-line)", borderRadius: 10 }}>
+          <strong>Order preview · {quote.side} {asset}</strong>
+          <div className="sandbox-stats-grid" style={{ marginTop: 10 }}>
+            <div><span className="muted tiny">Position size</span><strong>{quote.positionSizeUsd == null ? "—" : usd(quote.positionSizeUsd)}</strong></div>
+            <div><span className="muted tiny">Collateral</span><strong>{quote.collateralUsdDelta == null ? "—" : usd(quote.collateralUsdDelta)}</strong></div>
+            <div><span className="muted tiny">Average price</span><strong>{quote.averagePriceUsd == null ? "—" : usd(quote.averagePriceUsd)}</strong></div>
+            <div><span className="muted tiny">Liquidation price</span><strong>{quote.liquidationPriceUsd == null ? "—" : usd(quote.liquidationPriceUsd)}</strong></div>
+            <div><span className="muted tiny">Open fee</span><strong>{quote.openFeeUsd == null ? "—" : usd(quote.openFeeUsd)}</strong></div>
+            <div><span className="muted tiny">Price impact fee</span><strong>{quote.priceImpactFeeUsd == null ? "—" : usd(quote.priceImpactFeeUsd)} {quote.priceImpactFeeBps == null ? "" : `· ${money(quote.priceImpactFeeBps, 2)} bps`}</strong></div>
+          </div>
+        </div>
+      )}
+      <p className="sandbox-footnote" role="status" aria-live="polite">{status}</p>
+      <p className="sandbox-footnote">This is a real Solana mainnet transaction, not a paper order. The quote is unsigned; nothing is sent until you press “Sign & submit in wallet” and approve it in your wallet. You need sufficient USDC collateral and SOL for network fees. Verify the market, side, leverage, liquidation price and fees before signing.</p>
+      {!canSign && walletAddress && <p className="sandbox-footnote">Your connected wallet is read-only here. Reconnect using a Wallet Standard-compatible Solana wallet with mainnet transaction signing to enable this order flow.</p>}
+    </section>
+  );
+}
+
 function JupiterPerpsWorkspace({ walletAddress }) {
   const [markets, setMarkets] = useState([]);
   const [marketStatus, setMarketStatus] = useState("Loading Jupiter Perps markets…");
