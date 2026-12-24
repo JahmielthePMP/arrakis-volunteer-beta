@@ -1649,6 +1649,8 @@ function SolanaMarketExplorer() {
 
 function PhoenixTraderPanel({ walletAddress }) {
   const [state, setState] = useState(null);
+  const [trades, setTrades] = useState([]);
+  const [tradesStatus, setTradesStatus] = useState("Connect a wallet to load Phoenix fills.");
   const [status, setStatus] = useState("Connect a Solana wallet to load Phoenix account state.");
   useEffect(() => {
     let cancelled = false;
@@ -1672,6 +1674,31 @@ function PhoenixTraderPanel({ walletAddress }) {
     }
     load();
     const timer = setInterval(load, 10000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [walletAddress]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!walletAddress) {
+      setTrades([]);
+      setTradesStatus("Connect a wallet to load Phoenix fills.");
+      return undefined;
+    }
+    async function loadTrades() {
+      try {
+        const query = new URLSearchParams({ walletAddress, traderPdaIndex: "0", limit: "50" });
+        const response = await apiFetch(`${API_BASE}/api/solana/phoenix/trades?${query}`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Phoenix trade history request failed.");
+        if (cancelled) return;
+        setTrades(Array.isArray(payload.data) ? payload.data : []);
+        setTradesStatus(`${payload.count ?? 0} recent fills`);
+      } catch (error) {
+        if (!cancelled) setTradesStatus(error instanceof Error ? error.message : "Phoenix fills unavailable.");
+      }
+    }
+    loadTrades();
+    const timer = setInterval(loadTrades, 30000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [walletAddress]);
 
@@ -1710,6 +1737,11 @@ function PhoenixTraderPanel({ walletAddress }) {
             <tbody>{orders.map((order) => <tr key={`${order.subaccountIndex}-${order.symbol}-${order.orderSequenceNumber}`}>
               <td>{order.symbol}</td><td>{order.side === "bid" ? "BUY" : "SELL"}</td><td>{order.orderType}</td><td>{order.priceUsd == null ? "—" : usd(Number(order.priceUsd))}</td><td>{order.sizeRemainingLots}</td><td>{order.reduceOnly ? "Yes" : "No"}</td>
             </tr>)}</tbody></table></div> : <p className="muted small">No active Phoenix orders.</p>}
+          <div className="sandbox-section-heading" style={{ marginTop: 14 }}><div><div className="eyebrow">FILLS & TRADE HISTORY</div><h4>{tradesStatus}</h4></div></div>
+          {trades.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Market</th><th>Side</th><th>Size</th><th>Price</th><th>Realized PnL</th><th>Fees</th><th>Liquidity</th><th>Transaction</th></tr></thead>
+            <tbody>{trades.map((trade) => <tr key={trade.fillId || `${trade.slot}-${trade.slotIndex}-${trade.eventIndex}`}>
+              <td>{trade.timestamp ? new Date(trade.timestamp).toLocaleString() : "—"}</td><td>{trade.marketSymbol}</td><td>{trade.side.toUpperCase()}</td><td>{trade.baseLotsDelta}</td><td>{trade.price == null ? "—" : usd(Number(trade.price))}</td><td className={Number(trade.realizedPnl) >= 0 ? "positive" : "negative"}>{trade.realizedPnl == null ? "—" : usd(Number(trade.realizedPnl))}</td><td>{trade.fees == null ? "—" : usd(Number(trade.fees))}</td><td>{trade.liquidity || "—"}</td><td>{trade.signature ? <a href={`https://solscan.io/tx/${trade.signature}`} target="_blank" rel="noreferrer">View tx</a> : "—"}</td>
+            </tr>)}</tbody></table></div> : <p className="muted small">{tradesStatus}</p>}
         </>
       ) : (
         <p className="muted small">{walletAddress ? status + ". Phoenix trader registration is separate from connecting a wallet." : "Connect a wallet to inspect Phoenix trader state. No signature is requested for this read."}</p>
