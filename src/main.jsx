@@ -2563,6 +2563,13 @@ function PacificaPerpsWorkspace({ solanaWallet }) {
 
   useEffect(() => {
     let cancelled = false;
+    setLivePrice(null);
+    setBook(null);
+    setTrades([]);
+    setBookStatus("Connecting to Pacifica WebSocket…");
+    setTradesStatus("Loading recent trades…");
+    lastBookRestRef.current = 0;
+    lastTradesRestRef.current = 0;
     async function loadLive() {
       try {
         const query = new URLSearchParams({ market: selectedAsset });
