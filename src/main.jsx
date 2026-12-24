@@ -2302,44 +2302,100 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate, a
   return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>{config.title}<span className="accent-period">.</span></h1><p className="muted">{config.description}</p></div><button type="button" className="button button-primary" onClick={() => onNavigate('trade')}>Open trading terminal ↗</button></section></div>
 }
 
+function getSolanaStandardWallets() {
+  if (typeof window === "undefined") return [];
+  const wallets = new Map();
+  const register = (wallet) => {
+    if (!wallet || !wallet.features || !Array.isArray(wallet.chains)) return;
+    const supportsMainnet = wallet.chains.includes("solana:mainnet");
+    const canSign = Boolean(wallet.features["solana:signAndSendTransaction"]);
+    if (supportsMainnet && canSign) wallets.set(wallet.name, wallet);
+  };
+  const onRegister = (event) => {
+    if (typeof event.detail === "function") event.detail(register);
+  };
+  window.addEventListener("wallet-standard:register-wallet", onRegister);
+  window.dispatchEvent(new CustomEvent("wallet-standard:app-ready", { detail: { register } }));
+  window.removeEventListener("wallet-standard:register-wallet", onRegister);
+  return [...wallets.values()];
+}
+
+function encodeSolanaBase58(bytes) {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let zeros = 0;
+  while (zeros < bytes.length && bytes[zeros] === 0) zeros += 1;
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) + BigInt(byte);
+  let encoded = "";
+  while (value > 0n) {
+    const remainder = Number(value % 58n);
+    value /= 58n;
+    encoded = alphabet[remainder] + encoded;
+  }
+  return "1".repeat(zeros) + encoded;
+}
+
 function SolanaWalletControl({ onWalletChange = () => {} }) {
   const [wallet, setWallet] = useState(null);
+  const [account, setAccount] = useState(null);
+  const [provider, setProvider] = useState(null);
   const [address, setAddress] = useState("");
   const [status, setStatus] = useState("Wallet not connected");
   const [busy, setBusy] = useState(false);
 
-  function findProvider() {
+  function findInjectedProvider() {
     if (typeof window === "undefined") return null;
     const candidates = [window.phantom?.solana, window.backpack?.solana, window.solflare, window.solana];
     return candidates.find((candidate) => candidate && typeof candidate.connect === "function") || null;
   }
 
   async function connect() {
-    const provider = findProvider();
-    if (!provider) {
-      setStatus("No compatible Solana wallet detected. Open ARRAKIS in your wallet browser.");
-      return;
-    }
     setBusy(true);
     try {
-      const result = await provider.connect();
-      const publicKey = result?.publicKey?.toString?.() || provider.publicKey?.toString?.() || "";
+      const standardWallets = getSolanaStandardWallets();
+      const standardWallet = standardWallets[0];
+      if (standardWallet) {
+        const connectFeature = standardWallet.features["standard:connect"];
+        if (!connectFeature?.connect) throw new Error("This wallet does not expose the standard connect feature.");
+        const result = await connectFeature.connect();
+        const accounts = result?.accounts || standardWallet.accounts || [];
+        const selected = accounts.find((item) => item.chains?.includes("solana:mainnet")) || accounts[0];
+        if (!selected?.address) throw new Error("The wallet did not return a Solana mainnet account.");
+        setWallet(standardWallet);
+        setProvider(null);
+        setAccount(selected);
+        setAddress(selected.address);
+        const canSign = Boolean(standardWallet.features["solana:signAndSendTransaction"]);
+        setStatus(canSign ? `Connected · ${standardWallet.name} · signing available` : "Connected · read-only");
+        onWalletChange({ address: selected.address, wallet: standardWallet, account: selected, walletName: standardWallet.name, canSign });
+        return;
+      }
+
+      const injected = findInjectedProvider();
+      if (!injected) {
+        setStatus("No compatible Solana wallet found. Open ARRAKIS inside your wallet app.");
+        return;
+      }
+      const result = await injected.connect();
+      const publicKey = result?.publicKey?.toString?.() || injected.publicKey?.toString?.() || "";
       if (!publicKey) throw new Error("The wallet did not return a public address.");
-      setWallet(provider);
+      setWallet(null);
+      setProvider(injected);
+      setAccount(null);
       setAddress(publicKey);
-      onWalletChange(publicKey);
-      setStatus("Connected · read-only");
-      provider.on?.("accountChanged", (nextKey) => {
+      setStatus("Connected · read-only provider; transaction signing unavailable");
+      onWalletChange({ address: publicKey, wallet: null, account: null, walletName: "Injected wallet", canSign: false });
+      injected.on?.("accountChanged", (nextKey) => {
         const nextAddress = nextKey?.toString?.() || "";
         setAddress(nextAddress);
-        onWalletChange(nextAddress || null);
+        onWalletChange(nextAddress ? { address: nextAddress, wallet: null, account: null, walletName: "Injected wallet", canSign: false } : null);
         if (!nextAddress) {
-          setWallet(null);
+          setProvider(null);
           setStatus("Wallet disconnected");
         }
       });
-      provider.on?.("disconnect", () => {
-        setWallet(null);
+      injected.on?.("disconnect", () => {
+        setProvider(null);
         setAddress("");
         onWalletChange(null);
         setStatus("Wallet disconnected");
@@ -2352,8 +2408,13 @@ function SolanaWalletControl({ onWalletChange = () => {} }) {
   }
 
   async function disconnect() {
-    try { await wallet?.disconnect?.(); } catch { /* Local UI still clears the public session. */ }
+    try {
+      await wallet?.features?.["standard:disconnect"]?.disconnect?.();
+      await provider?.disconnect?.();
+    } catch { /* Clear the local session even if the provider is already closed. */ }
     setWallet(null);
+    setProvider(null);
+    setAccount(null);
     setAddress("");
     onWalletChange(null);
     setStatus("Wallet disconnected");
