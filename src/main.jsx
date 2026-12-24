@@ -1920,12 +1920,14 @@ function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
   );
 }
 
-function JupiterPerpsWorkspace({ walletAddress }) {
+function JupiterPerpsWorkspace({ solanaWallet }) {
+  const walletAddress = solanaWallet?.address || "";
   const [markets, setMarkets] = useState([]);
   const [marketStatus, setMarketStatus] = useState("Loading Jupiter Perps markets…");
   const [positions, setPositions] = useState([]);
   const [positionsStatus, setPositionsStatus] = useState("Connect a Solana wallet to load its Jupiter positions.");
   const [updatedAt, setUpdatedAt] = useState(null);
+  const [refreshNonce, setRefreshNonce] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -1970,7 +1972,7 @@ function JupiterPerpsWorkspace({ walletAddress }) {
     loadPositions();
     const timer = setInterval(loadPositions, 30000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [walletAddress]);
+  }, [walletAddress, refreshNonce]);
 
   return (
     <section className="panel sandbox-orders-panel" style={{ marginBottom: 18 }}>
@@ -1989,6 +1991,7 @@ function JupiterPerpsWorkspace({ walletAddress }) {
         ))}
         {!markets.length && <p className="muted small">{marketStatus}</p>}
       </div>
+      <JupiterPerpsOrderTicket solanaWallet={solanaWallet} onSubmitted={() => setRefreshNonce((value) => value + 1)} />
       <div className="sandbox-section-heading" style={{ marginTop: 18 }}>
         <div><div className="eyebrow">CONNECTED WALLET</div><h3>Jupiter positions</h3></div>
         <span className="sandbox-muted-pill">{positionsStatus}</span>
@@ -2005,12 +2008,12 @@ function JupiterPerpsWorkspace({ walletAddress }) {
           </table>
         </div>
       ) : <p className="muted small">{walletAddress ? positionsStatus : "Connect your Solana wallet above to inspect Jupiter Perps positions. This is read-only; it does not request a signature."}</p>}
-      <p className="sandbox-footnote">Market statistics and wallet positions are sourced from Jupiter Perps. This panel is read-only; no transaction is built, signed or submitted. {updatedAt ? `Updated ${updatedAt.toLocaleTimeString()}.` : ""}</p>
+      <p className="sandbox-footnote">Market statistics and wallet positions are sourced from Jupiter Perps. Position reads are public; live order signing is handled only by the explicit wallet-confirmation flow above. {updatedAt ? `Updated ${updatedAt.toLocaleTimeString()}.` : ""}</p>
     </section>
   );
 }
 
-function TradePage({ account, setAccount, prices, priceStatus, valuation = null, solanaWalletAddress = null }) {
+function TradePage({ account, setAccount, prices, priceStatus, valuation = null, solanaWallet = null }) {
   const [asset, setAsset] = useState('SOL')
   const [marketSearch, setMarketSearch] = useState('')
   const [side, setSide] = useState('LONG')
@@ -2141,7 +2144,7 @@ function TradePage({ account, setAccount, prices, priceStatus, valuation = null,
       <SolanaMarketExplorer />
       <PhoenixPerpsWorkspace />
       <VelocityPerpsWorkspace />
-      <JupiterPerpsWorkspace walletAddress={solanaWalletAddress} />
+      <JupiterPerpsWorkspace solanaWallet={solanaWallet} />
       <div className="sandbox-market-search" style={{ marginBottom: 10 }}>
         <input type="search" value={marketSearch} onChange={(event) => setMarketSearch(event.target.value)} placeholder="Search BTC, ETH, SOL or BNB…" aria-label="Search perpetual markets" style={{ width: "100%", maxWidth: 420 }} />
       </div>
@@ -2566,7 +2569,7 @@ const NAV_ITEMS = [
 
 function App() {
   const [activePage, setActivePage] = useState('overview')
-  const [solanaWalletAddress, setSolanaWalletAddress] = useState(null)
+  const [solanaWallet, setSolanaWallet] = useState(null)
   const data = useReferenceData('dydx')
   const { prices, status: priceStatus } = useReferencePrices()
   const [account, setAccount, accountMeta] = useSandboxAccount()
@@ -2610,7 +2613,7 @@ function App() {
       <div className="app-main">
         <header className="topbar">
           <div className="breadcrumb"><span className="muted">ARRAKIS</span><span className="breadcrumb-divider">/</span><strong>{NAV_ITEMS.find((item) => item.id === activePage)?.label}</strong></div>
-          <div className="topbar-right sandbox-topbar-right"><SolanaWalletControl onWalletChange={setSolanaWalletAddress} />
+          <div className="topbar-right sandbox-topbar-right"><SolanaWalletControl onWalletChange={setSolanaWallet} />
             <span className="mode-indicator sandbox-mode-indicator"><span className="live-dot" /> SIMULATION MODE</span>
             <div className="sandbox-topbar-balance"><span className="muted tiny">SANDBOX USDC</span><strong>{accountConfirmed ? usd(account.balances.USDC || 0) : '—'}</strong></div>
 
@@ -2622,7 +2625,7 @@ function App() {
           {accountBanner && <p className="sandbox-notice error" role="status">{accountBanner}</p>}
           <AccountBalanceStrip account={account} prices={prices} onClaimFunds={claimTestFunds} confirmed={accountConfirmed} valuation={accountMeta.valuation} />
           {activePage === 'overview' && (accountConfirmed ? <Overview account={account} prices={prices} onNavigate={navigate} valuation={accountMeta.valuation} /> : <section className="panel"><p className="muted">Overview needs a confirmed server account. {accountBanner}</p></section>)}
-          {activePage === 'trade' && (accountConfirmed ? <TradePage account={account} setAccount={setAccount} prices={prices} priceStatus={priceStatus} valuation={accountMeta.valuation} solanaWalletAddress={solanaWalletAddress} /> : <section className="panel"><p className="muted">Trading is paused until the server account is confirmed. {accountBanner}</p></section>)}
+          {activePage === 'trade' && (accountConfirmed ? <TradePage account={account} setAccount={setAccount} prices={prices} priceStatus={priceStatus} valuation={accountMeta.valuation} solanaWallet={solanaWallet} /> : <section className="panel"><p className="muted">Trading is paused until the server account is confirmed. {accountBanner}</p></section>)}
           {['swap', 'portfolio'].includes(activePage) && (accountConfirmed ? <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} valuation={accountMeta.valuation} /> : <section className="panel"><p className="muted">This page needs a confirmed server account. {accountBanner}</p></section>)}
           {activePage === 'intelligence' && <FoundationPage page={activePage} data={data} account={account} setAccount={setAccount} prices={prices} onNavigate={navigate} accountConfirmed={accountConfirmed} valuation={accountMeta.valuation} />}
         </main>
