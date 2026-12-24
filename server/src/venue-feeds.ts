@@ -1,4 +1,4 @@
-// Managed live perpetual feeds for Hyperliquid and dYdX. Built on the shared
+// Managed live perpetual feeds for Hyperliquid, dYdX and Phoenix. Built on the shared
 // market-data layer: ConnectionTracker and handleTransportEvent for state, a
 // FeedTransport for I/O, and FeedStore for observations. Only schemas confirmed in
 // the official docs are parsed. Nothing here submits orders.
@@ -8,6 +8,8 @@
 //     message {channel:"activeAssetCtx", data:{coin, ctx:{markPx, oraclePx, funding, openInterest, ...}}}.
 //   dYdX v4_trades: subscribe {type:"subscribe", channel:"v4_trades", id, batched:false};
 //     update contents {trades: [{id, createdAt, side, price, size, type}]}.
+//   Phoenix marketStatsV2: {channel, slot, stats:[{symbol, markPrice, oraclePrice,
+//     currentFundingRate, openInterest, ...}]}; l2Book: {channel, coin, slot, bids, asks}.
 // Not implemented because the schema is not confirmed: dYdX v4_orderbook level
 // fields, the dYdX markets channel, and every Drift endpoint.
 
