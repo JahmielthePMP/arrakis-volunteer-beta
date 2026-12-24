@@ -1799,7 +1799,7 @@ function PhoenixTraderPanel({ solanaWallet, refreshNonce = 0, onRefresh = () => 
   const positions = subaccounts.flatMap((account) => (account.positions || []).map((position) => ({ ...position, subaccountIndex: account.subaccountIndex })))
     .filter((position) => Number(position.basePositionLots) !== 0);
   const orders = subaccounts.flatMap((account) => (account.orders || []).map((order) => ({ ...order, subaccountIndex: account.subaccountIndex })))
-    .filter((order) => order.status === "active" && Number(order.sizeRemainingLots) > 0);
+    .filter((order) => !["filled", "cancelled", "canceled", "closed", "expired", "rejected"].includes(String(order.status).toLowerCase()) && Number(order.sizeRemainingLots) > 0);
   const margin = subaccounts.find((account) => account.subaccountIndex === 0)?.margin || subaccounts[0]?.margin || null;
 
   return (
