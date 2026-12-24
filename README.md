@@ -1,6 +1,6 @@
 # ARRAKIS Private Test
 
-ARRAKIS is a simulated perpetual-trading workspace with multi-venue market references, risk analysis and a read-only AI Analyst. Tester identities, sandbox balances, positions, paper orders and fills are stored server-side in SQLite. No real funds, wallet signing, smart-contract settlement or live venue orders are used.
+ARRAKIS is a multi-venue perpetual-trading terminal with an isolated paper-trading sandbox, live market data, risk analysis and a read-only AI Analyst. Sandbox balances, positions, paper orders and fills remain separate from live venue accounts. Live Solana venue actions are available only where the capability matrix marks them as supported and require explicit wallet approval. ARRAKIS does not store wallet private keys.
 
 ## Local development
 
@@ -13,6 +13,14 @@ ARRAKIS is a simulated perpetual-trading workspace with multi-venue market refer
 - Production frontend build: `npm run build`.
 
 Tester sign-in is required even in local development. In development, when no `ARRAKIS_BETA_ACCESS_CODE` is configured, testers can create accounts without the shared-password step.
+
+## Solana perpetual venues
+
+The terminal currently integrates Jupiter Perps, Phoenix Eternal, Velocity and Pacifica for BTC, ETH and SOL. Execution capabilities differ by venue: Jupiter supports wallet-signed market workflows, Phoenix supports wallet-signed isolated limit orders, Pacifica supports wallet-message-signed market/limit/stop workflows, and Velocity is market-data only.
+
+Price sources remain distinct: Jupiter reference, Phoenix mark/trade, Velocity oracle and Pacifica mark. Binance is supplementary spot reference data only and is never substituted for perpetual candles.
+
+See [Solana Venue Capabilities](./docs/solana-venue-capabilities.md) for supported order types, wallet requirements, data routes and current limitations. Trailing stops and TWAP are not currently exposed as executable controls.
 
 ## Backend configuration
 
@@ -32,7 +40,7 @@ Tester sign-in is required even in local development. In development, when no `A
 - Startup validation makes no network request. A temporary outage of the upstream market-data provider does not prevent the server from starting.
 - When the upstream provider fails at request time, `/api/reference/*` returns 502 with a generic message and no upstream detail. If a recent successful response is still inside its stale window, the server returns it with `status: "stale"` and a non-null `warning` field. Live responses always have `warning: null`.
 - Cache TTLs: prices 5 s (stale window 30 s), order books 3 s (10 s), candles 60 s (300 s). The cache holds at most 500 entries. When it is full, the oldest-inserted entries are evicted first, and entries with an in-flight request are never evicted.
-- Reference data is public market data. It is not a venue execution path, and it does not enable live trading.
+- This provider supplies supplementary spot reference data only. It is not a venue execution path and must never be substituted for a perpetual mark, oracle or venue candle series.
 
 Run the reference provider tests with `npm --prefix server run test:paper`.
 
