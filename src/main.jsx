@@ -2132,7 +2132,7 @@ function PhoenixPerpsWorkspace({ solanaWallet }) {
   );
 }
 
-function PacificaOrderTicket({ solanaWallet, selectedMarket, onSubmitted = () => {} }) {
+function PacificaOrderTicket({ solanaWallet, selectedMarket, onSelectMarket = () => {}, onSubmitted = () => {} }) {
   const [orderType, setOrderType] = useState("market");
   const [side, setSide] = useState("long");
   const [notionalUsd, setNotionalUsd] = useState("100");
@@ -2151,7 +2151,8 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, onSubmitted = () =>
   const canSign = Boolean(walletAddress && solanaWallet?.account && signMessageFeature?.signMessage);
   const markPrice = Number(selectedMarket?.markPrice || selectedMarket?.midPrice || 0);
   const referencePrice = orderType === "limit" ? Number(limitPrice) : orderType.startsWith("stop") ? Number(stopPrice) : markPrice;
-  const amount = markPrice > 0 ? Number(notionalUsd) / markPrice : 0;
+  const sizeReferencePrice = orderType === "limit" || orderType === "stop-limit" ? Number(limitPrice) : markPrice;
+  const amount = sizeReferencePrice > 0 ? Number(notionalUsd) / sizeReferencePrice : 0;
   const amountText = Number.isFinite(amount) && amount > 0 ? amount.toFixed(8).replace(/0+$/, "").replace(/\.$/, "") : "";
 
   useEffect(() => {
@@ -2209,9 +2210,9 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, onSubmitted = () =>
   }
 
   const selectedReference = Number(referencePrice);
-  const triggerError = takeProfit && stopLoss && selectedReference > 0 && (
-    side === "long" ? Number(takeProfit) <= selectedReference || Number(stopLoss) >= selectedReference
-      : Number(takeProfit) >= selectedReference || Number(stopLoss) <= selectedReference
+  const triggerError = selectedReference > 0 && (
+    (takeProfit && (side === "long" ? Number(takeProfit) <= selectedReference : Number(takeProfit) >= selectedReference)) ||
+    (stopLoss && (side === "long" ? Number(stopLoss) >= selectedReference : Number(stopLoss) <= selectedReference))
   );
 
   return (
@@ -2222,7 +2223,7 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, onSubmitted = () =>
       </div>
       <div className="trade-ticket-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(135px,1fr))", gap: 10 }}>
         <label className="field-label">Market
-          <select value={selectedMarket?.symbol || "SOL"} onChange={(event) => onSubmitted({ selectMarket: event.target.value })}>
+          <select value={selectedMarket?.symbol || "SOL"} onChange={(event) => onSelectMarket(event.target.value)}>
             <option value="BTC">BTC-PERP</option><option value="ETH">ETH-PERP</option><option value="SOL">SOL-PERP</option>
           </select>
         </label>
