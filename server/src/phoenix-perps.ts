@@ -214,3 +214,92 @@ export async function getPhoenixPerpsCandles(
     executionEnabled: false,
   };
 }
+
+
+export async function getPhoenixTraderState(authority: string, traderPdaIndex = 0) {
+  if (!Number.isInteger(traderPdaIndex) || traderPdaIndex < 0 || traderPdaIndex > 255) {
+    throw new Error("Invalid Phoenix trader PDA index.");
+  }
+  const query = new URLSearchParams({ traderPdaIndex: String(traderPdaIndex) });
+  const payload = objectValue(await phoenixGet<unknown>(
+    `/v1/trader/state/${encodeURIComponent(authority)}?${query}`,
+  ));
+  const snapshot = objectValue(payload.snapshot);
+  const subaccounts = Array.isArray(snapshot.subaccounts) ? snapshot.subaccounts.map((entry) => {
+    const row = objectValue(entry);
+    const margin = objectValue(row.margin);
+    const positions = Array.isArray(row.positions) ? row.positions.map(objectValue).map((position) => ({
+      symbol: typeof position.symbol === "string" ? position.symbol : "",
+      basePositionLots: typeof position.basePositionLots === "string" ? position.basePositionLots : "0",
+      entryPriceUsd: typeof position.entryPriceUsd === "string" ? position.entryPriceUsd : null,
+      virtualQuotePositionLots: typeof position.virtualQuotePositionLots === "string" ? position.virtualQuotePositionLots : null,
+      unsettledFundingQuoteLots: typeof position.unsettledFundingQuoteLots === "string" ? position.unsettledFundingQuoteLots : null,
+      accumulatedFundingQuoteLots: typeof position.accumulatedFundingQuoteLots === "string" ? position.accumulatedFundingQuoteLots : null,
+      takeProfitTriggers: Array.isArray(position.takeProfitTriggers) ? position.takeProfitTriggers : [],
+      stopLossTriggers: Array.isArray(position.stopLossTriggers) ? position.stopLossTriggers : [],
+      conditionalTakeProfitTriggers: Array.isArray(position.conditionalTakeProfitTriggers) ? position.conditionalTakeProfitTriggers : [],
+      conditionalStopLossTriggers: Array.isArray(position.conditionalStopLossTriggers) ? position.conditionalStopLossTriggers : [],
+    })) : [];
+    const orders = Array.isArray(row.orders) ? row.orders.flatMap((group) => {
+      const orderGroup = objectValue(group);
+      const symbol = typeof orderGroup.symbol === "string" ? orderGroup.symbol : "";
+      return (Array.isArray(orderGroup.orders) ? orderGroup.orders : []).map((item) => {
+        const order = objectValue(item);
+        return {
+          symbol,
+          orderSequenceNumber: typeof order.orderSequenceNumber === "string" ? order.orderSequenceNumber : "",
+          side: typeof order.side === "string" ? order.side : "unknown",
+          orderType: typeof order.orderType === "string" ? order.orderType : "unknown",
+          priceUsd: typeof order.priceUsd === "string" ? order.priceUsd : null,
+          sizeRemainingLots: typeof order.sizeRemainingLots === "string" ? order.sizeRemainingLots : "0",
+          initialSizeLots: typeof order.initialSizeLots === "string" ? order.initialSizeLots : "0",
+          reduceOnly: order.reduceOnly === true,
+          status: typeof order.status === "string" ? order.status : "unknown",
+          isConditionalOrder: order.isConditionalOrder === true,
+          isStopLoss: order.isStopLoss === true,
+        };
+      });
+    }) : [];
+    return {
+      subaccountIndex: numberOrNull(row.subaccountIndex),
+      sequence: typeof row.sequence === "string" ? row.sequence : null,
+      collateral: typeof row.collateral === "string" ? row.collateral : "0",
+      marginError: typeof row.marginError === "string" ? row.marginError : null,
+      margin: Object.keys(margin).length ? {
+        effectiveCollateral: typeof margin.effectiveCollateral === "string" ? margin.effectiveCollateral : null,
+        withdrawableQuoteCollateral: typeof margin.withdrawableQuoteCollateral === "string" ? margin.withdrawableQuoteCollateral : null,
+        unrealizedPnl: typeof margin.unrealizedPnl === "string" ? margin.unrealizedPnl : null,
+        discountedUnrealizedPnl: typeof margin.discountedUnrealizedPnl === "string" ? margin.discountedUnrealizedPnl : null,
+        unsettledFundingOwed: typeof margin.unsettledFundingOwed === "string" ? margin.unsettledFundingOwed : null,
+        accumulatedFunding: typeof margin.accumulatedFunding === "string" ? margin.accumulatedFunding : null,
+        portfolioValue: typeof margin.portfolioValue === "string" ? margin.portfolioValue : null,
+        maintenanceMargin: typeof margin.maintenanceMargin === "string" ? margin.maintenanceMargin : null,
+        initialMargin: typeof margin.initialMargin === "string" ? margin.initialMargin : null,
+        riskState: typeof margin.riskState === "string" ? margin.riskState : null,
+        riskTier: typeof margin.riskTier === "string" ? margin.riskTier : null,
+      } : null,
+      positions,
+      orders,
+      spotCollaterals: Array.isArray(row.spotCollaterals) ? row.spotCollaterals.map((item) => {
+        const collateral = objectValue(item);
+        return {
+          symbol: typeof collateral.symbol === "string" ? collateral.symbol : "",
+          balance: typeof collateral.balance === "string" ? collateral.balance : "0",
+          decimals: numberOrNull(collateral.decimals),
+        };
+      }) : [],
+    };
+  }) : [];
+  return {
+    authority,
+    traderPdaIndex: numberOrNull(payload.traderPdaIndex) ?? traderPdaIndex,
+    slot: numberOrNull(payload.slot),
+    slotIndex: numberOrNull(payload.slotIndex),
+    version: numberOrNull(snapshot.version),
+    makerFeeOverrideMultiplier: numberOrNull(snapshot.makerFeeOverrideMultiplier),
+    takerFeeOverrideMultiplier: numberOrNull(snapshot.takerFeeOverrideMultiplier),
+    subaccounts,
+    hasTraderAccount: subaccounts.length > 0,
+    source: "Phoenix Trader State API",
+  };
+}
