@@ -1638,7 +1638,7 @@ function SolanaMarketExplorer() {
         if (cancelled) return;
         setMarkets(Array.isArray(payload.markets) ? payload.markets : []);
         setVenues(payload.venues || {});
-        setStatus(payload.partial ? "Partial venue availability · data is not substituted" : "3 Solana venues responding");
+        setStatus(payload.partial ? "Partial venue availability · data is not substituted" : `${Object.values(payload.venues || {}).filter((value) => value === "available").length} Solana venues responding`);
       } catch (error) {
         if (!cancelled) setStatus(error instanceof Error ? error.message : "Solana market discovery unavailable.");
       }
@@ -1648,7 +1648,7 @@ function SolanaMarketExplorer() {
     return () => { cancelled = true; clearInterval(timer); };
   }, []);
   const visible = markets.filter((market) => `${market.asset} ${market.symbol} ${market.venue}`.toLowerCase().includes(search.trim().toLowerCase()));
-  const venueNames = { "jupiter-perps": "Jupiter", phoenix: "Phoenix", velocity: "Velocity" };
+  const venueNames = { "jupiter-perps": "Jupiter", phoenix: "Phoenix", velocity: "Velocity", pacifica: "Pacifica" };
   const priceNames = { reference: "Reference", mark: "Mark", oracle: "Oracle" };
   return (
     <section className="panel sandbox-orders-panel" style={{ marginBottom: 18 }}>
