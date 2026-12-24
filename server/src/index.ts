@@ -12,7 +12,7 @@ import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
 import { buildJupiterPerpsClosePosition, buildJupiterPerpsOpenPosition, getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
-import { getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook } from "./phoenix-perps.js";
+import { getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook, getPhoenixTraderState } from "./phoenix-perps.js";
 import { getVelocityPerpsMarkets } from "./velocity-perps.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
@@ -2743,6 +2743,22 @@ app.get("/api/solana/phoenix/markets", async (_req, res) => {
     const message = error instanceof Error ? error.message : "Unknown Phoenix error";
     console.error("Phoenix market request failed:", message);
     return res.status(502).json({ error: "Phoenix market data is temporarily unavailable.", detail: message, executionEnabled: false });
+  }
+});
+
+app.get("/api/solana/phoenix/trader-state", async (req, res) => {
+  const parsed = z.object({
+    walletAddress: z.string().trim().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+    traderPdaIndex: z.coerce.number().int().min(0).max(255).default(0),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a valid Solana wallet and Phoenix trader PDA index." });
+  try {
+    const result = await getPhoenixTraderState(parsed.data.walletAddress, parsed.data.traderPdaIndex);
+    return res.json({ ...result, network: "mainnet", executionEnabled: false });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Phoenix trader-state error";
+    console.error("Phoenix trader state request failed:", message);
+    return res.status(502).json({ error: "Phoenix wallet state is temporarily unavailable.", detail: message, executionEnabled: false });
   }
 });
 
