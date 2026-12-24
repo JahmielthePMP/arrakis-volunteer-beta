@@ -1647,7 +1647,79 @@ function SolanaMarketExplorer() {
   );
 }
 
-function PhoenixPerpsWorkspace() {
+function PhoenixTraderPanel({ walletAddress }) {
+  const [state, setState] = useState(null);
+  const [status, setStatus] = useState("Connect a Solana wallet to load Phoenix account state.");
+  useEffect(() => {
+    let cancelled = false;
+    if (!walletAddress) {
+      setState(null);
+      setStatus("Connect a Solana wallet to load Phoenix account state.");
+      return undefined;
+    }
+    async function load() {
+      try {
+        const query = new URLSearchParams({ walletAddress, traderPdaIndex: "0" });
+        const response = await apiFetch(`${API_BASE}/api/solana/phoenix/trader-state?${query}`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Phoenix account request failed.");
+        if (cancelled) return;
+        setState(payload);
+        setStatus(payload.hasTraderAccount ? "Phoenix trader account found" : "No Phoenix trader account at PDA index 0");
+      } catch (error) {
+        if (!cancelled) setStatus(error instanceof Error ? error.message : "Phoenix account state unavailable.");
+      }
+    }
+    load();
+    const timer = setInterval(load, 10000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [walletAddress]);
+
+  const subaccounts = Array.isArray(state?.subaccounts) ? state.subaccounts : [];
+  const positions = subaccounts.flatMap((account) => (account.positions || []).map((position) => ({ ...position, subaccountIndex: account.subaccountIndex })))
+    .filter((position) => Number(position.basePositionLots) !== 0);
+  const orders = subaccounts.flatMap((account) => (account.orders || []).map((order) => ({ ...order, subaccountIndex: account.subaccountIndex })))
+    .filter((order) => order.status === "active" && Number(order.sizeRemainingLots) > 0);
+  const margin = subaccounts.find((account) => account.subaccountIndex === 0)?.margin || subaccounts[0]?.margin || null;
+
+  return (
+    <section style={{ marginTop: 18 }}>
+      <div className="sandbox-section-heading">
+        <div><div className="eyebrow">CONNECTED WALLET · PHOENIX</div><h3>Account, positions & open orders</h3></div>
+        <span className="sandbox-muted-pill">{status}</span>
+      </div>
+      {state?.hasTraderAccount && margin ? (
+        <>
+          <div className="sandbox-stats-grid" style={{ margin: "12px 0" }}>
+            <div><span className="muted tiny">Effective collateral</span><strong>{margin.effectiveCollateral == null ? "—" : usd(Number(margin.effectiveCollateral))}</strong></div>
+            <div><span className="muted tiny">Portfolio value</span><strong>{margin.portfolioValue == null ? "—" : usd(Number(margin.portfolioValue))}</strong></div>
+            <div><span className="muted tiny">Unrealized PnL</span><strong className={Number(margin.unrealizedPnl) >= 0 ? "positive" : "negative"}>{margin.unrealizedPnl == null ? "—" : usd(Number(margin.unrealizedPnl))}</strong></div>
+            <div><span className="muted tiny">Maintenance margin</span><strong>{margin.maintenanceMargin == null ? "—" : usd(Number(margin.maintenanceMargin))}</strong></div>
+            <div><span className="muted tiny">Risk state</span><strong>{margin.riskState || "—"}</strong></div>
+            <div><span className="muted tiny">Risk tier</span><strong>{margin.riskTier || "—"}</strong></div>
+          </div>
+          <div className="sandbox-section-heading"><div><div className="eyebrow">LIVE POSITIONS</div><h4>{positions.length} open position(s)</h4></div></div>
+          {positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Base lots</th><th>Entry</th><th>Funding</th><th>TP / SL</th><th>Subaccount</th></tr></thead>
+            <tbody>{positions.map((position) => <tr key={`${position.subaccountIndex}-${position.symbol}`}>
+              <td>{position.symbol}</td><td className={Number(position.basePositionLots) > 0 ? "positive" : "negative"}>{Number(position.basePositionLots) > 0 ? "LONG" : "SHORT"}</td>
+              <td>{position.basePositionLots}</td><td>{position.entryPriceUsd == null ? "—" : usd(Number(position.entryPriceUsd))}</td>
+              <td>{position.unsettledFundingQuoteLots ?? "—"}</td><td>{(position.takeProfitTriggers?.length || 0) + (position.stopLossTriggers?.length || 0) + (position.conditionalTakeProfitTriggers?.length || 0) + (position.conditionalStopLossTriggers?.length || 0)}</td><td>{position.subaccountIndex ?? 0}</td>
+            </tr>)}</tbody></table></div> : <p className="muted small">No open Phoenix positions.</p>}
+          <div className="sandbox-section-heading" style={{ marginTop: 14 }}><div><div className="eyebrow">ACTIVE ORDERS</div><h4>{orders.length} open order(s)</h4></div></div>
+          {orders.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Type</th><th>Limit price</th><th>Remaining lots</th><th>Reduce only</th></tr></thead>
+            <tbody>{orders.map((order) => <tr key={`${order.subaccountIndex}-${order.symbol}-${order.orderSequenceNumber}`}>
+              <td>{order.symbol}</td><td>{order.side === "bid" ? "BUY" : "SELL"}</td><td>{order.orderType}</td><td>{order.priceUsd == null ? "—" : usd(Number(order.priceUsd))}</td><td>{order.sizeRemainingLots}</td><td>{order.reduceOnly ? "Yes" : "No"}</td>
+            </tr>)}</tbody></table></div> : <p className="muted small">No active Phoenix orders.</p>}
+        </>
+      ) : (
+        <p className="muted small">{walletAddress ? status + ". Phoenix trader registration is separate from connecting a wallet." : "Connect a wallet to inspect Phoenix trader state. No signature is requested for this read."}</p>
+      )}
+      <p className="sandbox-footnote">Phoenix account state is read-only here. It includes collateral, risk state, positions, open orders and configured triggers when a trader account exists. Order placement and cancellation are not yet wired.</p>
+    </section>
+  );
+}
+
+function PhoenixPerpsWorkspace({ solanaWallet }) {
   const [markets, setMarkets] = useState([]);
   const [selectedSymbol, setSelectedSymbol] = useState("");
   const [marketSearch, setMarketSearch] = useState("");
@@ -1753,7 +1825,8 @@ function PhoenixPerpsWorkspace() {
           ) : <p className="muted small">{bookStatus}</p>}
         </div>
       )}
-      <p className="sandbox-footnote">Phoenix market metadata and order-book snapshots are live public data. The integration is read-only: no Phoenix account setup, transaction building, wallet signing or order submission is enabled yet.</p>
+      <PhoenixTraderPanel walletAddress={solanaWallet?.address || null} />
+      <p className="sandbox-footnote">Phoenix market metadata and order-book snapshots are live public data. Account state is read-only; Phoenix order placement and cancellation are not yet wired.</p>
     </section>
   );
 }
@@ -2236,7 +2309,7 @@ function TradePage({ account, setAccount, prices, priceStatus, valuation = null,
 
       <>
       <SolanaMarketExplorer />
-      <PhoenixPerpsWorkspace />
+      <PhoenixPerpsWorkspace solanaWallet={solanaWallet} />
       <VelocityPerpsWorkspace />
       <JupiterPerpsWorkspace solanaWallet={solanaWallet} />
       <div className="sandbox-market-search" style={{ marginBottom: 10 }}>
