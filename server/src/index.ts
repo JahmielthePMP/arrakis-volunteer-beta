@@ -2701,6 +2701,9 @@ app.post("/api/solana/jupiter/open-position", async (req, res) => {
   if (!Number.isFinite(leverage) || leverage < 1.1 || leverage > 20) {
     return res.status(400).json({ error: "Leverage must be between 1.1x and 20x for this initial live-order flow." });
   }
+  if ([parsed.data.takeProfitUsd, parsed.data.stopLossUsd].some((value) => value !== undefined && value !== "" && Number(value) <= 0)) {
+    return res.status(400).json({ error: "Take-profit and stop-loss trigger prices must be greater than zero." });
+  }
   try {
     const result = await buildJupiterPerpsOpenPosition(parsed.data);
     return res.json(result);
