@@ -254,6 +254,9 @@ export async function submitPacificaAction(input: {
     const detail = typeof payload.error === "string" ? payload.error : `HTTP ${response.status}`;
     throw new Error(`Pacifica rejected the signed action: ${detail}`);
   }
+  if (payload.success !== true) {
+    throw new PacificaSubmissionUncertainError("Pacifica returned an unrecognized response. Check open orders and positions before retrying.");
+  }
   return {
     success: true,
     type: input.type,
