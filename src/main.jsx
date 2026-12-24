@@ -1715,16 +1715,16 @@ function PhoenixTraderPanel({ walletAddress }) {
         <div><div className="eyebrow">CONNECTED WALLET · PHOENIX</div><h3>Account, positions & open orders</h3></div>
         <span className="sandbox-muted-pill">{status}</span>
       </div>
-      {state?.hasTraderAccount && margin ? (
+      {state?.hasTraderAccount ? (
         <>
-          <div className="sandbox-stats-grid" style={{ margin: "12px 0" }}>
+          {margin ? <div className="sandbox-stats-grid" style={{ margin: "12px 0" }}>
             <div><span className="muted tiny">Effective collateral</span><strong>{margin.effectiveCollateral == null ? "—" : usd(Number(margin.effectiveCollateral))}</strong></div>
             <div><span className="muted tiny">Portfolio value</span><strong>{margin.portfolioValue == null ? "—" : usd(Number(margin.portfolioValue))}</strong></div>
             <div><span className="muted tiny">Unrealized PnL</span><strong className={Number(margin.unrealizedPnl) >= 0 ? "positive" : "negative"}>{margin.unrealizedPnl == null ? "—" : usd(Number(margin.unrealizedPnl))}</strong></div>
             <div><span className="muted tiny">Maintenance margin</span><strong>{margin.maintenanceMargin == null ? "—" : usd(Number(margin.maintenanceMargin))}</strong></div>
             <div><span className="muted tiny">Risk state</span><strong>{margin.riskState || "—"}</strong></div>
             <div><span className="muted tiny">Risk tier</span><strong>{margin.riskTier || "—"}</strong></div>
-          </div>
+          </div> : <p className="muted small">Phoenix account exists, but margin calculations are currently unavailable.</p>}
           <div className="sandbox-section-heading"><div><div className="eyebrow">LIVE POSITIONS</div><h4>{positions.length} open position(s)</h4></div></div>
           {positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Base lots</th><th>Entry</th><th>Funding</th><th>TP / SL</th><th>Subaccount</th></tr></thead>
             <tbody>{positions.map((position) => <tr key={`${position.subaccountIndex}-${position.symbol}`}>
