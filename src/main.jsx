@@ -2156,8 +2156,10 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
   const markPrice = Number(selectedMarket?.markPrice || selectedMarket?.midPrice || 0);
   const referencePrice = orderType === "limit" ? Number(limitPrice) : orderType.startsWith("stop") ? Number(stopPrice) : markPrice;
   const sizeReferencePrice = orderType === "limit" || orderType === "stop-limit" ? Number(limitPrice) : markPrice;
-  const amount = sizeReferencePrice > 0 ? Number(notionalUsd) / sizeReferencePrice : 0;
-  const amountText = Number.isFinite(amount) && amount > 0 ? amount.toFixed(8).replace(/0+$/, "").replace(/\.$/, "") : "";
+  const rawAmount = sizeReferencePrice > 0 ? Number(notionalUsd) / sizeReferencePrice : 0;
+  const lotSize = Number(selectedMarket?.lotSize || 0);
+  const amount = lotSize > 0 ? Math.floor((rawAmount + 1e-12) / lotSize) * lotSize : rawAmount;
+  const amountText = Number.isFinite(amount) && amount > 0 ? amount.toFixed(10).replace(/0+$/, "").replace(/\.$/, "") : "";
 
   const currentMarginSetting = accountSettings?.margin_settings?.find((setting) => setting.symbol === selectedMarket?.symbol);
   const currentLeverage = currentMarginSetting?.leverage ?? selectedMarket?.maxLeverage ?? null;
@@ -2173,7 +2175,16 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
   }, [selectedMarket?.symbol, Boolean(accountSettings)]);
 
   function buildAction() {
-    if (!amountText || Number(notionalUsd) <= 0) throw new Error("Enter a valid USD notional and wait for a live Pacifica mark price.");
+    const notional = Number(notionalUsd);
+    if (!amountText || !Number.isFinite(notional) || notional <= 0) throw new Error("Enter a valid USD notional and wait for a live Pacifica mark price.");
+    if (selectedMarket?.minOrderSizeUsd != null && notional < Number(selectedMarket.minOrderSizeUsd)) throw new Error(`Pacifica minimum order size is ${usd(Number(selectedMarket.minOrderSizeUsd))}.`);
+    if (selectedMarket?.maxOrderSizeUsd != null && notional > Number(selectedMarket.maxOrderSizeUsd)) throw new Error(`Pacifica maximum order size is ${usd(Number(selectedMarket.maxOrderSizeUsd))}.`);
+    const tickSize = Number(selectedMarket?.tickSize || 0);
+    const assertTick = (value, label) => {
+      if (tickSize > 0 && Math.abs(Number(value) / tickSize - Math.round(Number(value) / tickSize)) > 1e-7) {
+        throw new Error(`${label} must align with the ${tickSize} tick size.`);
+      }
+    };
     const base = { symbol: selectedMarket?.symbol || "SOL", side: side === "long" ? "bid" : "ask", reduce_only: reduceOnly };
     const takeProfitData = takeProfit ? { stop_price: takeProfit, trigger_price_type: triggerType } : undefined;
     const stopLossData = stopLoss ? { stop_price: stopLoss, trigger_price_type: triggerType } : undefined;
@@ -2185,12 +2196,15 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
     }
     if (orderType === "limit") {
       if (!limitPrice || Number(limitPrice) <= 0) throw new Error("Enter a valid limit price.");
+      assertTick(limitPrice, "Limit price");
       return {
         type: "create_order",
         data: { ...base, amount: amountText, price: limitPrice, tif, ...(takeProfitData ? { take_profit: takeProfitData } : {}), ...(stopLossData ? { stop_loss: stopLossData } : {}) },
       };
     }
     if (!stopPrice || Number(stopPrice) <= 0) throw new Error("Enter a valid stop trigger price.");
+    assertTick(stopPrice, "Stop price");
+    if (orderType === "stop-limit" && limitPrice) assertTick(limitPrice, "Limit price");
     const stopOrder = {
       stop_price: stopPrice,
       amount: amountText,
