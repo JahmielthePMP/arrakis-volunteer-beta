@@ -11,7 +11,7 @@ import cors from "cors";
 import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
-import { buildJupiterPerpsOpenPosition, getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
+import { buildJupiterPerpsClosePosition, buildJupiterPerpsOpenPosition, getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
 import { getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook } from "./phoenix-perps.js";
 import { getVelocityPerpsMarkets } from "./velocity-perps.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
@@ -2657,6 +2657,26 @@ app.get("/api/solana/jupiter/markets", async (_req, res) => {
     const message = error instanceof Error ? error.message : "Unknown Jupiter Perps error";
     console.error("Jupiter Perps market request failed:", message);
     return res.status(502).json({ error: "Jupiter Perps market data is temporarily unavailable.", detail: message, executionEnabled: false });
+  }
+});
+
+app.post("/api/solana/jupiter/close-position", async (req, res) => {
+  const parsed = z.object({
+    walletAddress: z.string().trim().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+    positionPubkey: z.string().trim().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a valid wallet address and Jupiter position public key." });
+  try {
+    const account = await getJupiterPerpsPositions(parsed.data.walletAddress);
+    if (!account.positions.some((position) => position.positionPubkey === parsed.data.positionPubkey)) {
+      return res.status(403).json({ error: "That position is not present in the connected wallet's open Jupiter positions." });
+    }
+    const result = await buildJupiterPerpsClosePosition(parsed.data.walletAddress, parsed.data.positionPubkey);
+    return res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Jupiter close builder error";
+    console.error("Jupiter Perps close build failed:", message);
+    return res.status(502).json({ error: "Jupiter could not prepare this close. No transaction was submitted.", detail: message, signingRequired: false });
   }
 });
 
