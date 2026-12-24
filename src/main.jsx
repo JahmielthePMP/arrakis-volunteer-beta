@@ -1637,7 +1637,7 @@ function SolanaMarketExplorer() {
               <td>{market.takerFeePercent != null ? `Taker ${money(market.takerFeePercent, 4)}%` : market.openFeePercent != null ? `Open ${money(market.openFeePercent, 4)}%` : "—"}</td>
               <td>{market.openInterest == null ? "—" : money(market.openInterest, 2)}</td>
               <td>{market.volume24h == null ? "—" : usd(market.volume24h)}</td>
-              <td><span className="sandbox-muted-pill">{market.venue === "jupiter-perps" ? "Market · wallet sign" : "Read-only"}</span></td>
+              <td><span className="sandbox-muted-pill">{market.venue === "jupiter-perps" ? "Market · wallet sign" : market.venue === "phoenix" ? "Limit · wallet sign" : "Read-only"}</span></td>
             </tr>)}</tbody>
           </table>
         </div>
