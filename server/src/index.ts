@@ -2735,22 +2735,45 @@ app.get("/api/solana/markets", async (_req, res) => {
     phoenix: phoenix.status === "fulfilled" ? "available" : "unavailable",
     velocity: velocity.status === "fulfilled" ? "available" : "unavailable",
   };
+  const phoenixLiveMarkets = phoenix.status === "fulfilled" ? phoenix.value.markets.map((market) => {
+    const instrumentId = `${market.asset}-PERP`;
+    const readNumber = (feed: string): number | null => {
+      const value = liveFeedStore.get({ venue: "phoenix", network: "mainnet", instrumentId, feed })?.value;
+      return typeof value === "number" && Number.isFinite(value) ? value : null;
+    };
+    const liveMark = readNumber("mark");
+    const liveOracle = readNumber("oracle");
+    const liveFunding = readNumber("funding");
+    const liveOpenInterest = readNumber("openInterest");
+    const liveVolume = readNumber("volume24h");
+    return {
+      ...market,
+      markPrice: liveMark ?? market.markPrice,
+      oraclePrice: liveOracle ?? market.oraclePrice,
+      fundingRate: liveFunding ?? market.fundingRate,
+      openInterest: liveOpenInterest ?? market.openInterest,
+      volume24h: liveVolume ?? market.volume24h,
+      priceBasis: "mark",
+      referencePrice: liveMark ?? market.markPrice,
+      live: liveMark !== null,
+    };
+  }) : [];
   const markets = [
     ...(jupiter.status === "fulfilled" ? jupiter.value.markets.map((market) => ({
       ...market, priceBasis: "reference", referencePrice: market.price,
     })) : []),
-    ...(phoenix.status === "fulfilled" ? phoenix.value.markets.map((market) => ({
-      ...market, priceBasis: "mark", referencePrice: market.markPrice,
-    })) : []),
+    ...phoenixLiveMarkets,
     ...(velocity.status === "fulfilled" ? velocity.value.markets.map((market) => ({
       ...market, priceBasis: "oracle", referencePrice: market.oraclePrice,
     })) : []),
   ];
+  const phoenixConnection = liveFeeds.health().find((entry) => entry.key === "phoenix:mainnet:BTC,ETH,SOL") ?? null;
   return res.json({
     chain: "solana",
     network: "mainnet",
     markets,
     venues,
+    phoenixFeed: phoenixConnection,
     partial: Object.values(venues).some((status) => status !== "available"),
     updatedAt: new Date().toISOString(),
     executionEnabled: false,
