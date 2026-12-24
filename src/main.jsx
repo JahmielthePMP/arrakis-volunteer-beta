@@ -1808,6 +1808,7 @@ function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
   const [leverage, setLeverage] = useState("2");
   const [preview, setPreview] = useState(null);
   const [status, setStatus] = useState("Connect a Solana mainnet wallet to prepare a live order.");
+  const [txSignature, setTxSignature] = useState(null);
   const [busy, setBusy] = useState(false);
   const walletAddress = solanaWallet?.address || "";
   const signingFeature = solanaWallet?.wallet?.features?.["solana:signAndSendTransaction"];
@@ -1820,6 +1821,7 @@ function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
     }
     setBusy(true);
     setPreview(null);
+    setTxSignature(null);
     setStatus("Requesting a live Jupiter quote…");
     try {
       const response = await apiFetch(`${API_BASE}/api/solana/jupiter/open-position`, {
@@ -1861,6 +1863,7 @@ function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
         : rawSignature ? encodeSolanaBase58(rawSignature) : "";
       if (!signature) throw new Error("The wallet did not return a transaction signature.");
       setPreview(null);
+      setTxSignature(signature);
       setStatus(`Submitted to Solana mainnet · ${signature}`);
       onSubmitted(signature);
     } catch (error) {
@@ -1911,10 +1914,13 @@ function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
             <div><span className="muted tiny">Liquidation price</span><strong>{quote.liquidationPriceUsd == null ? "—" : usd(quote.liquidationPriceUsd)}</strong></div>
             <div><span className="muted tiny">Open fee</span><strong>{quote.openFeeUsd == null ? "—" : usd(quote.openFeeUsd)}</strong></div>
             <div><span className="muted tiny">Price impact fee</span><strong>{quote.priceImpactFeeUsd == null ? "—" : usd(quote.priceImpactFeeUsd)} {quote.priceImpactFeeBps == null ? "" : `· ${money(quote.priceImpactFeeBps, 2)} bps`}</strong></div>
+            <div><span className="muted tiny">Network fee estimate</span><strong>{preview.txMetadata?.transactionFeeLamports == null ? "—" : `${money(Number(preview.txMetadata.transactionFeeLamports) / 1_000_000_000, 6)} SOL`}</strong></div>
+            <div><span className="muted tiny">Account rent estimate</span><strong>{preview.txMetadata?.accountRentLamports == null ? "—" : `${money(Number(preview.txMetadata.accountRentLamports) / 1_000_000_000, 6)} SOL`}</strong></div>
           </div>
         </div>
       )}
       <p className="sandbox-footnote" role="status" aria-live="polite">{status}</p>
+      {txSignature && <p className="sandbox-footnote"><a href={`https://solscan.io/tx/${txSignature}`} target="_blank" rel="noreferrer">View confirmed transaction on Solscan</a></p>}
       <p className="sandbox-footnote">This is a real Solana mainnet transaction, not a paper order. The quote is unsigned; nothing is sent until you press “Sign & submit in wallet” and approve it in your wallet. You need sufficient USDC collateral and SOL for network fees. Verify the market, side, leverage, liquidation price and fees before signing.</p>
       {!canSign && walletAddress && <p className="sandbox-footnote">Your connected wallet is read-only here. Reconnect using a Wallet Standard-compatible Solana wallet with mainnet transaction signing to enable this order flow.</p>}
     </section>
