@@ -95,6 +95,7 @@ export function parsePhoenixMarketStatsV2(payload: unknown, receivedAt: number):
       ["oracle", row.oraclePrice],
       ["funding", row.currentFundingRate],
       ["openInterest", row.openInterest],
+      ["volume24h", row.dayVolumeUsd],
     ];
     for (const [feed, raw] of fields) {
       const identity: FeedIdentity = { venue: "phoenix", network: "mainnet", instrumentId, feed };
