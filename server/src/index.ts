@@ -13,6 +13,7 @@ import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
 import { getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
 import { getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook } from "./phoenix-perps.js";
+import { getVelocityPerpsMarkets } from "./velocity-perps.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
 import { createPerpHistoryRegistry, findHistoryConnector } from "./venue-connectors.js";
@@ -2701,6 +2702,20 @@ app.get("/api/solana/phoenix/orderbook", async (req, res) => {
     const message = error instanceof Error ? error.message : "Unknown Phoenix error";
     console.error("Phoenix order-book request failed:", message);
     return res.status(502).json({ error: "Phoenix order book is temporarily unavailable.", detail: message, executionEnabled: false });
+  }
+});
+
+// Velocity is a separate Solana perpetuals deployment. Its Data API
+// exposes oracle prices, funding, open interest and volume. We keep oraclePrice
+// distinct from markPrice and expose this integration as read-only.
+app.get("/api/solana/velocity/markets", async (_req, res) => {
+  try {
+    const result = await getVelocityPerpsMarkets();
+    return res.json({ ...result, note: "Velocity Solana perpetual statistics. Oracle is not mark; no execution." });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Velocity error";
+    console.error("Velocity market request failed:", message);
+    return res.status(502).json({ error: "Velocity market data is temporarily unavailable.", detail: message, executionEnabled: false });
   }
 });
 
