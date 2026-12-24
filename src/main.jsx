@@ -3224,6 +3224,7 @@ function TradePage({ account, setAccount, prices, priceStatus, valuation = null,
       <SolanaMarketExplorer />
       <PhoenixPerpsWorkspace solanaWallet={solanaWallet} />
       <VelocityPerpsWorkspace />
+      <PacificaPerpsWorkspace solanaWallet={solanaWallet} />
       <JupiterPerpsWorkspace solanaWallet={solanaWallet} />
       <div className="sandbox-market-search" style={{ marginBottom: 10 }}>
         <input type="search" value={marketSearch} onChange={(event) => setMarketSearch(event.target.value)} placeholder="Search BTC, ETH, SOL or BNB…" aria-label="Search perpetual markets" style={{ width: "100%", maxWidth: 420 }} />
