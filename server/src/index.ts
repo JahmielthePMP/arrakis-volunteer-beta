@@ -2755,6 +2755,8 @@ app.post("/api/solana/phoenix/limit-order", async (req, res) => {
     leverage: z.coerce.number().min(1.1).max(20),
     limitPrice: z.coerce.number().positive(),
     postOnly: z.boolean().default(true),
+    takeProfitUsd: z.union([z.string().regex(/^\d{1,7}(?:\.\d{1,6})?$/), z.literal("")]).optional(),
+    stopLossUsd: z.union([z.string().regex(/^\d{1,7}(?:\.\d{1,6})?$/), z.literal("")]).optional(),
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Provide a valid Phoenix wallet, market, side, collateral, leverage and limit price." });
   try {
