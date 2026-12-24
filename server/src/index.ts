@@ -12,7 +12,7 @@ import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
 import { buildJupiterPerpsClosePosition, buildJupiterPerpsOpenPosition, getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
-import { getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook, getPhoenixTraderState } from "./phoenix-perps.js";
+import { getPhoenixPerpsCandles, getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook, getPhoenixTraderState, getPhoenixTradeHistory } from "./phoenix-perps.js";
 import { getVelocityPerpsMarkets } from "./velocity-perps.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
@@ -2743,6 +2743,24 @@ app.get("/api/solana/phoenix/markets", async (_req, res) => {
     const message = error instanceof Error ? error.message : "Unknown Phoenix error";
     console.error("Phoenix market request failed:", message);
     return res.status(502).json({ error: "Phoenix market data is temporarily unavailable.", detail: message, executionEnabled: false });
+  }
+});
+
+app.get("/api/solana/phoenix/trades", async (req, res) => {
+  const parsed = z.object({
+    walletAddress: z.string().trim().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+    traderPdaIndex: z.coerce.number().int().min(0).max(255).default(0),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    cursor: z.string().max(512).optional(),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a valid wallet and Phoenix trade-history query." });
+  try {
+    const result = await getPhoenixTradeHistory(parsed.data.walletAddress, parsed.data.traderPdaIndex, parsed.data.limit, parsed.data.cursor);
+    return res.json({ ...result, network: "mainnet" });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Phoenix trade history error";
+    console.error("Phoenix trade history request failed:", message);
+    return res.status(502).json({ error: "Phoenix trade history is temporarily unavailable.", detail: message });
   }
 });
 
