@@ -2107,6 +2107,7 @@ function VelocityPerpsWorkspace() {
   const [trades, setTrades] = useState([]);
   const [tradesStatus, setTradesStatus] = useState("Loading recent trades…");
   const [status, setStatus] = useState("Loading Velocity markets…");
+  const lastRestFetchRef = useRef(0);
   useEffect(() => {
     let cancelled = false;
     async function load() {
@@ -2138,9 +2139,17 @@ function VelocityPerpsWorkspace() {
         if (feed?.health === "live" && feed.value) {
           setBook(feed.value);
           setBookStatus(`Live DLOB · slot ${feed.meta?.slot ?? feed.value.slot ?? "—"}`);
+        } else if (Date.now() - lastRestFetchRef.current > 5000) {
+          lastRestFetchRef.current = Date.now();
+          const fallbackQuery = new URLSearchParams({ market: selectedAsset, depth: "20" });
+          const fallbackResponse = await apiFetch(`${API_BASE}/api/solana/velocity/orderbook?${fallbackQuery}`, { cache: "no-store" });
+          const fallbackPayload = await fallbackResponse.json().catch(() => ({}));
+          if (!fallbackResponse.ok) throw new Error(fallbackPayload.error || `DLOB ${feed?.health || "connecting"}; REST snapshot unavailable.`);
+          if (cancelled) return;
+          setBook(fallbackPayload);
+          setBookStatus(`REST snapshot · WebSocket ${feed?.health || "connecting"} · slot ${fallbackPayload.slot ?? "—"}`);
         } else {
-          setBook(null);
-          setBookStatus(`DLOB ${feed?.health || "connecting"}`);
+          setBookStatus(`DLOB ${feed?.health || "connecting"} · showing last REST snapshot`);
         }
       } catch (error) {
         if (!cancelled) setBookStatus(error instanceof Error ? error.message : "Velocity DLOB unavailable.");
