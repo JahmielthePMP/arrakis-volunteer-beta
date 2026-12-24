@@ -2156,8 +2156,10 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, onSelectMarket = ()
   const amountText = Number.isFinite(amount) && amount > 0 ? amount.toFixed(8).replace(/0+$/, "").replace(/\.$/, "") : "";
 
   useEffect(() => {
-    if (selectedMarket?.markPrice) setLimitPrice((current) => current || String(selectedMarket.markPrice));
-    if (selectedMarket?.markPrice) setStopPrice((current) => current || String(selectedMarket.markPrice));
+    setLimitPrice(selectedMarket?.markPrice ? String(selectedMarket.markPrice) : "");
+    setStopPrice(selectedMarket?.markPrice ? String(selectedMarket.markPrice) : "");
+    setTakeProfit("");
+    setStopLoss("");
   }, [selectedMarket?.symbol]);
 
   function buildAction() {
@@ -2569,7 +2571,7 @@ function PacificaPerpsWorkspace({ solanaWallet }) {
       </> : <p className="muted small">{bookStatus}</p>}
       <div className="sandbox-section-heading" style={{ marginTop: 16 }}><div><div className="eyebrow">RECENT MARKET TRADES</div><h4>{tradesStatus}</h4></div></div>
       {trades.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Side</th><th>Price</th><th>Amount</th><th>Cause</th></tr></thead>
-        <tbody>{trades.slice(0, 20).map((trade, index) => <tr key={trade.id || trade.eventType || `${trade.timestamp || trade.createdAt}-${index}`}>
+        <tbody>{trades.slice(0, 20).map((trade, index) => <tr key={trade.id || `${trade.timestamp || trade.createdAt}-${index}`}>
           <td>{trade.timestamp || trade.createdAt ? new Date(trade.timestamp || trade.createdAt).toLocaleTimeString() : "—"}</td><td className={String(trade.side).toLowerCase().includes("bid") || String(trade.side).toLowerCase().includes("buy") ? "positive" : "negative"}>{trade.side}</td><td>{usd(Number(trade.price))}</td><td>{money(Number(trade.amount), 5)}</td><td>{trade.cause || "normal"}</td>
         </tr>)}</tbody></table></div> : <p className="muted small">{tradesStatus}</p>}
       <PacificaOrderTicket solanaWallet={solanaWallet} selectedMarket={displayMarket} onSelectMarket={setSelectedAsset} onSubmitted={() => setRefreshNonce((value) => value + 1)} />
