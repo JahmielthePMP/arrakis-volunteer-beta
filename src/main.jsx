@@ -2500,12 +2500,12 @@ function PacificaAccountPanel({ solanaWallet, accountData, status, selectedAsset
             </tr>)}</tbody></table></div> : <p className="muted small">No open Pacifica positions.</p>}
           <div className="sandbox-section-heading" style={{ marginTop: 16 }}>
             <div><div className="eyebrow">OPEN ORDERS</div><h4>{orders.length} orders</h4></div>
-            <button type="button" className="button button-secondary" disabled={!canSign || busyOrder === "all" || orders.length === 0} onClick={cancelAll}>{busyOrder === "all" ? "Signing…" : `Cancel ${selectedAsset} orders`}</button>
+            <button type="button" className="button button-secondary" disabled={!canSign || busyOrder !== "" || orders.length === 0} onClick={cancelAll}>{busyOrder === "all" ? "Signing…" : `Cancel ${selectedAsset} orders`}</button>
           </div>
           {orders.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Type</th><th>Side</th><th>Price / Stop</th><th>Size</th><th>Filled</th><th>Reduce only</th><th>Action</th></tr></thead>
             <tbody>{orders.map((order) => <tr key={order.order_id}>
               <td>{order.symbol}</td><td>{order.order_type}</td><td>{order.side}</td><td>{order.price || order.stop_price || "Market"}</td><td>{order.initial_amount}</td><td>{order.filled_amount}</td><td>{order.reduce_only ? "Yes" : "No"}</td>
-              <td><button type="button" className="button button-secondary" disabled={!canSign || busyOrder === String(order.order_id)} onClick={() => cancelOrder(order)}>{busyOrder === String(order.order_id) ? "Signing…" : "Cancel"}</button></td>
+              <td><button type="button" className="button button-secondary" disabled={!canSign || busyOrder !== ""} onClick={() => cancelOrder(order)}>{busyOrder === String(order.order_id) ? "Signing…" : "Cancel"}</button></td>
             </tr>)}</tbody></table></div> : <p className="muted small">No open Pacifica orders.</p>}
           <div className="sandbox-section-heading" style={{ marginTop: 16 }}><div><div className="eyebrow">TRADE HISTORY</div><h4>{trades.length} fills</h4></div></div>
           {trades.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Market</th><th>Event</th><th>Side</th><th>Size</th><th>Price</th><th>Fee</th><th>PnL</th><th>Cause</th></tr></thead>
