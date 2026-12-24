@@ -17,6 +17,7 @@ import {
   phoenixL2BookSubscription,
   phoenixMarketStatsSubscription,
   parsePhoenixMessage,
+  parseVelocityOrderbookMessage,
   WebSocketFeedTransport,
   type FeedNetwork,
 } from "./venue-feeds.js";
@@ -27,9 +28,10 @@ export const HYPERLIQUID_WS_URL: Record<FeedNetwork, string> = {
 };
 
 export const PHOENIX_WS_URL = "wss://perp-api.phoenix.trade/v1/ws";
+export const VELOCITY_DLOB_WS_URL = "wss://dlob.velocity.exchange/ws";
 
 export interface LiveFeedSpec {
-  venue: "hyperliquid" | "dydx" | "phoenix";
+  venue: "hyperliquid" | "dydx" | "phoenix" | "velocity";
   network: FeedNetwork;
   /** Venue market identifier for the subscription: a coin for Hyperliquid, a ticker for dYdX. */
   market: string;
@@ -162,6 +164,23 @@ export function buildLiveFeeds(
     market: "BTC,ETH,SOL",
     transport: new WebSocketFeedTransport(PHOENIX_WS_URL, phoenixSubscriptions, clock),
     parse: (payload, receivedAt) => parsePhoenixMessage(payload, receivedAt),
+  });
+
+  // Velocity's hosted DLOB stream publishes double-encoded L2 snapshots.
+  // Subscribe to the same major perpetuals as the REST market explorer.
+  const velocitySubscriptions = ["BTC-PERP", "ETH-PERP", "SOL-PERP"].map((market) => ({
+    type: "subscribe",
+    channel: "orderbook",
+    marketType: "perp",
+    market,
+    grouping: 10,
+  }));
+  supervisor.add({
+    venue: "velocity",
+    network: "mainnet",
+    market: "BTC,ETH,SOL",
+    transport: new WebSocketFeedTransport(VELOCITY_DLOB_WS_URL, velocitySubscriptions, clock),
+    parse: (payload, receivedAt) => parseVelocityOrderbookMessage(payload, receivedAt),
   });
 
   return supervisor;
