@@ -1842,7 +1842,7 @@ function PhoenixTraderPanel({ solanaWallet, refreshNonce = 0, onRefresh = () => 
           {walletAddress && state && !state.hasTraderAccount && <PhoenixRegisterControl solanaWallet={solanaWallet} onSubmitted={onRefresh} />}
         </>
       )}
-      <p className="sandbox-footnote">Phoenix account state is read-only here. It includes collateral, risk state, positions, open orders and configured triggers when a trader account exists. Order placement and cancellation are not yet wired.</p>
+      <p className="sandbox-footnote">Phoenix account reads include collateral, risk state, positions, open orders and configured triggers. Limit-order placement is available above through explicit wallet signing; order cancellation is not wired yet.</p>
     </section>
   );
 }
@@ -2094,7 +2094,7 @@ function PhoenixPerpsWorkspace({ solanaWallet }) {
       )}
       <PhoenixLimitOrderTicket solanaWallet={solanaWallet} selectedMarket={selectedMarket} onSubmitted={() => setRefreshNonce((value) => value + 1)} />
       <PhoenixTraderPanel solanaWallet={solanaWallet} refreshNonce={refreshNonce} onRefresh={() => setRefreshNonce((value) => value + 1)} />
-      <p className="sandbox-footnote">Phoenix market metadata and order-book snapshots are live public data. Account state is read-only; Phoenix order placement and cancellation are not yet wired.</p>
+      <p className="sandbox-footnote">Phoenix market metadata, order-book snapshots and account reads are live. Isolated limit-order placement is available through wallet signing; order cancellation is not wired yet.</p>
     </section>
   );
 }
