@@ -156,6 +156,124 @@ export function parsePhoenixL2Book(payload: unknown, receivedAt: number): Observ
   }];
 }
 
+/** Normalizes Pacifica's prices, book and trade websocket channels. */
+export function parsePacificaMessage(payload: unknown, receivedAt: number): Observation<unknown>[] {
+  if (!isRecord(payload) || typeof payload.channel !== "string") return [];
+  const channel = payload.channel;
+  if (channel === "prices") {
+    if (!Array.isArray(payload.data)) return [];
+    const observations: Observation<unknown>[] = [];
+    for (const raw of payload.data) {
+      if (!isRecord(raw) || typeof raw.symbol !== "string") continue;
+      const symbol = raw.symbol.toUpperCase();
+      if (!["BTC", "ETH", "SOL"].includes(symbol)) continue;
+      const sourceTimestamp = strictNumeric(raw.timestamp);
+      const source: SourceMetadata = {
+        venueSymbol: symbol,
+        source: "ws:pacifica-prices",
+        sourceTimestamp,
+        receivedAt,
+        sequence: null,
+        slot: null,
+        freshnessBasis: "receipt_time",
+      };
+      const values: Array<[string, unknown]> = [
+        ["mark", strictNumeric(raw.mark)],
+        ["oracle", strictNumeric(raw.oracle)],
+        ["funding", strictNumeric(raw.funding)],
+        ["openInterest", strictNumeric(raw.open_interest)],
+        ["volume24h", strictNumeric(raw.volume_24h)],
+      ];
+      for (const [feed, value] of values) {
+        if (value === null) continue;
+        observations.push({
+          identity: { venue: "pacifica", network: "mainnet", instrumentId: symbol, feed },
+          value,
+          reason: "ok",
+          meta: source,
+        });
+      }
+    }
+    return observations;
+  }
+  if (channel === "book" && isRecord(payload.data)) {
+    const data = payload.data;
+    const symbol = typeof data.s === "string" ? data.s.toUpperCase() : "";
+    if (!["BTC", "ETH", "SOL"].includes(symbol) || !Array.isArray(data.l)) return [];
+    const parseSide = (raw: unknown) => Array.isArray(raw) ? raw.flatMap((item) => {
+      if (!isRecord(item)) return [];
+      const price = strictNumeric(item.p);
+      const size = strictNumeric(item.a);
+      if (price === null || size === null || price <= 0 || size < 0) return [];
+      return [{ price, size, orderCount: strictNumeric(item.n) ?? 0 }];
+    }) : [];
+    const bids = parseSide(data.l[0]).sort((a, b) => b.price - a.price);
+    const asks = parseSide(data.l[1]).sort((a, b) => a.price - b.price);
+    const bestBid = bids[0]?.price ?? null;
+    const bestAsk = asks[0]?.price ?? null;
+    const spreadBps = bestBid !== null && bestAsk !== null && bestAsk > bestBid
+      ? ((bestAsk - bestBid) / ((bestAsk + bestBid) / 2)) * 10_000 : null;
+    const sequence = strictNumeric(data.li);
+    const timestamp = strictNumeric(data.t);
+    return [{
+      identity: { venue: "pacifica", network: "mainnet", instrumentId: symbol, feed: "book" },
+      value: { symbol, bids, asks, bestBid, bestAsk, spreadBps, timestamp, lastOrderId: sequence },
+      reason: "ok",
+      meta: {
+        venueSymbol: symbol,
+        source: "ws:pacifica-book",
+        sourceTimestamp: timestamp,
+        receivedAt,
+        sequence,
+        slot: null,
+        freshnessBasis: sequence === null ? "receipt_time" : "sequence",
+      },
+    }];
+  }
+  if (channel === "trades" && Array.isArray(payload.data)) {
+    const tradesBySymbol = new Map<string, Array<Record<string, unknown>>>();
+    for (const raw of payload.data) {
+      if (!isRecord(raw) || typeof raw.s !== "string") continue;
+      const symbol = raw.s.toUpperCase();
+      if (!["BTC", "ETH", "SOL"].includes(symbol)) continue;
+      const price = strictNumeric(raw.p);
+      const amount = strictNumeric(raw.a);
+      const timestamp = strictNumeric(raw.t);
+      if (price === null || amount === null || timestamp === null) continue;
+      const trades = tradesBySymbol.get(symbol) ?? [];
+      trades.push({
+        id: strictNumeric(raw.h),
+        price,
+        amount,
+        side: typeof raw.d === "string" ? raw.d : "unknown",
+        cause: typeof raw.tc === "string" ? raw.tc : "normal",
+        timestamp,
+        lastOrderId: strictNumeric(raw.li),
+      });
+      tradesBySymbol.set(symbol, trades);
+    }
+    return [...tradesBySymbol.entries()].map(([symbol, trades]) => {
+      const last = trades[trades.length - 1];
+      const sequence = strictNumeric(last.lastOrderId);
+      return {
+        identity: { venue: "pacifica", network: "mainnet", instrumentId: symbol, feed: "trades" },
+        value: { symbol, trades, count: trades.length },
+        reason: "ok" as const,
+        meta: {
+          venueSymbol: symbol,
+          source: "ws:pacifica-trades",
+          sourceTimestamp: strictNumeric(last.timestamp),
+          receivedAt,
+          sequence,
+          slot: null,
+          freshnessBasis: sequence === null ? "receipt_time" as const : "sequence" as const,
+        },
+      };
+    });
+  }
+  return [];
+}
+
 /** Parses Velocity's double-encoded DLOB L2 websocket envelope. */
 export function parseVelocityOrderbookMessage(payload: unknown, receivedAt: number): Observation<unknown>[] {
   if (!isRecord(payload) || typeof payload.channel !== "string" || !payload.channel.startsWith("orderbook_perp_")) return [];
