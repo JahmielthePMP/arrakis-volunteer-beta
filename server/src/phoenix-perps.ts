@@ -1,3 +1,5 @@
+import { buildUnsignedLegacyTransaction, type PhoenixInstructionDto } from "./solana-transaction.js";
+
 const PHOENIX_API = "https://perp-api.phoenix.trade";
 const PHOENIX_MAJOR_ASSETS = new Set(["BTC", "ETH", "SOL"]);
 const REQUEST_TIMEOUT_MS = 8_000;
@@ -346,5 +348,112 @@ export async function getPhoenixTradeHistory(
     nextCursor: typeof payload.nextCursor === "string" ? payload.nextCursor : null,
     prevCursor: typeof payload.prevCursor === "string" ? payload.prevCursor : null,
     source: "Phoenix Trade History API",
+  };
+}
+
+
+export interface PhoenixLimitOrderInput {
+  walletAddress: string;
+  asset: "BTC" | "ETH" | "SOL";
+  side: "long" | "short";
+  collateralUsdc: string;
+  leverage: number;
+  limitPrice: number;
+  postOnly: boolean;
+}
+
+function usdcToBaseUnits(value: string): string {
+  const match = /^(\d+)(?:\.(\d{1,6}))?$/.exec(value);
+  if (!match) throw new Error("USDC collateral must be a positive amount with up to six decimals.");
+  const whole = BigInt(match[1]);
+  const fraction = BigInt((match[2] ?? "").padEnd(6, "0") || "0");
+  const units = whole * 1_000_000n + fraction;
+  if (units <= 0n) throw new Error("USDC collateral must be greater than zero.");
+  return units.toString();
+}
+
+export async function buildPhoenixLimitOrderTransaction(input: PhoenixLimitOrderInput) {
+  const collateral = Number(input.collateralUsdc);
+  if (!Number.isFinite(collateral) || collateral < 1 || collateral > 10_000) {
+    throw new Error("USDC collateral must be between 1 and 10,000.");
+  }
+  if (!Number.isFinite(input.leverage) || input.leverage < 1.1 || input.leverage > 20) {
+    throw new Error("Leverage must be between 1.1x and 20x.");
+  }
+  if (!Number.isFinite(input.limitPrice) || input.limitPrice <= 0) {
+    throw new Error("Limit price must be greater than zero.");
+  }
+
+  const marketResponse = await getPhoenixPerpsMarkets();
+  const market = marketResponse.markets.find((item) => item.asset === input.asset);
+  if (!market || market.status.toLowerCase() !== "active") {
+    throw new Error("This Phoenix perpetual market is not currently active.");
+  }
+  const baseLotsDecimals = market.baseLotsDecimals;
+  if (baseLotsDecimals === null || baseLotsDecimals === undefined || baseLotsDecimals < 0 || baseLotsDecimals > 12) {
+    throw new Error("Phoenix did not provide supported base-lot precision for this market.");
+  }
+  if (market.maxLeverage !== null && market.maxLeverage !== undefined && input.leverage > market.maxLeverage) {
+    throw new Error(`Requested leverage exceeds the market maximum of ${market.maxLeverage}x.`);
+  }
+
+  const rawQuantity = (collateral * input.leverage) / input.limitPrice;
+  const scale = 10 ** baseLotsDecimals;
+  const quantity = Math.floor(rawQuantity * scale) / scale;
+  if (!Number.isFinite(quantity) || quantity <= 0) {
+    throw new Error("Order size is below the minimum supported base-lot precision.");
+  }
+  const collateralUnits = usdcToBaseUnits(input.collateralUsdc);
+  const request = {
+    authority: input.walletAddress,
+    feePayer: input.walletAddress,
+    positionAuthority: input.walletAddress,
+    pdaIndex: 0,
+    symbol: market.symbol,
+    side: input.side === "long" ? "bid" : "ask",
+    quantity,
+    price: input.limitPrice,
+    isPostOnly: input.postOnly,
+    isReduceOnly: false,
+    allowCrossAndIsolatedForAsset: true,
+    targetLeverage: input.leverage,
+    transferSpotCollateralAmounts: { USDC: Number(collateralUnits) },
+  };
+
+  const response = await fetch(`${PHOENIX_API}/v1/ix/place-isolated-limit-order`, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify(request),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = typeof objectValue(payload).error === "string" ? String(objectValue(payload).error) : `HTTP ${response.status}`;
+    throw new Error(`Phoenix could not build the limit order: ${detail}`);
+  }
+  if (!Array.isArray(payload) || !payload.length) {
+    throw new Error("Phoenix returned no limit-order instructions.");
+  }
+  const transaction = await buildUnsignedLegacyTransaction(payload as PhoenixInstructionDto[], input.walletAddress);
+  return {
+    venue: "phoenix",
+    network: "mainnet",
+    chain: "solana",
+    asset: input.asset,
+    symbol: market.symbol,
+    side: input.side,
+    orderType: "limit",
+    limitPrice: input.limitPrice,
+    quantity,
+    notionalUsd: quantity * input.limitPrice,
+    collateralUsdc: input.collateralUsdc,
+    leverage: input.leverage,
+    postOnly: input.postOnly,
+    transaction,
+    ...transaction,
+    signingRequired: true,
+    walletSubmissionSupported: true,
+    executionEnabled: false,
+    note: "Unsigned Phoenix limit-order transaction. The connected wallet must explicitly sign and submit it.",
   };
 }
