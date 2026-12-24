@@ -2164,13 +2164,14 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
   const currentMarginSetting = accountSettings?.margin_settings?.find((setting) => setting.symbol === selectedMarket?.symbol);
   const currentLeverage = currentMarginSetting?.leverage ?? selectedMarket?.maxLeverage ?? null;
   const currentMarginMode = currentMarginSetting?.isolated ? "isolated" : "cross";
+  const leverageReady = currentLeverage != null && Number(leverage) === Number(currentLeverage);
 
   useEffect(() => {
     setLimitPrice(selectedMarket?.markPrice ? String(selectedMarket.markPrice) : "");
     setStopPrice(selectedMarket?.markPrice ? String(selectedMarket.markPrice) : "");
     setTakeProfit("");
     setStopLoss("");
-    setLeverage(String(currentMarginSetting?.leverage ?? selectedMarket?.maxLeverage ?? 1));
+    setLeverage(String(currentMarginSetting?.leverage ?? Math.min(5, Number(selectedMarket?.maxLeverage) || 5)));
     setMarginMode(currentMarginSetting?.isolated ? "isolated" : "cross");
   }, [selectedMarket?.symbol, Boolean(accountSettings)]);
 
@@ -2345,9 +2346,10 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
         <button type="button" className="button button-secondary" disabled={!canSign || busy || !leverage || Number(leverage) === currentLeverage} onClick={applyLeverage}>{busy ? "Signing…" : `Set leverage to ${leverage || "—"}x`}</button>
         <button type="button" className="button button-secondary" disabled={!canSign || busy || marginMode === currentMarginMode} onClick={applyMarginMode}>{busy ? "Signing…" : `Set ${marginMode} margin`}</button>
-        <button type="button" className="button button-primary" disabled={!canSign || busy || !amountText || Boolean(triggerError)} onClick={submitOrder}>{busy ? "Waiting for wallet…" : "Review & sign Pacifica order"}</button>
+        <button type="button" className="button button-primary" disabled={!canSign || busy || !amountText || Boolean(triggerError) || !leverageReady} onClick={submitOrder}>{busy ? "Waiting for wallet…" : "Review & sign Pacifica order"}</button>
       </div>
       <p className="sandbox-footnote">Current account leverage: {currentLeverage == null ? "default" : `${currentLeverage}x`} · new setting: {leverage || "—"}x. Margin mode: {currentMarginMode}. New positions use the account's current market settings.</p>
+      {!leverageReady && <p className="sandbox-footnote">Apply the selected leverage and wait for Pacifica to confirm the account setting before placing an order. New accounts default to the market's maximum leverage.</p>}
       {leverageStatus && <p className="sandbox-footnote" role="status" aria-live="polite">{leverageStatus}</p>}
       {marginModeStatus && <p className="sandbox-footnote" role="status" aria-live="polite">{marginModeStatus}</p>}
       <p className="sandbox-footnote" role="status" aria-live="polite">{status}</p>
