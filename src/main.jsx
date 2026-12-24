@@ -1596,13 +1596,24 @@ function PhoenixPerpsWorkspace() {
     }
     async function loadBook() {
       try {
+        const marketAsset = selectedSymbol.toUpperCase().split(/[-/_]/)[0];
+        const liveQuery = new URLSearchParams({ market: marketAsset });
+        const liveResponse = await apiFetch(`${API_BASE}/api/solana/phoenix/live?${liveQuery}`, { cache: "no-store" });
+        const livePayload = await liveResponse.json().catch(() => ({}));
+        const bookFeed = livePayload.feeds?.book;
+        if (liveResponse.ok && bookFeed?.health === "live" && bookFeed.value) {
+          if (cancelled) return;
+          setBook(bookFeed.value);
+          setBookStatus(`Live WebSocket · slot ${bookFeed.meta?.slot ?? "—"}`);
+          return;
+        }
         const query = new URLSearchParams({ market: selectedSymbol });
         const response = await apiFetch(`${API_BASE}/api/solana/phoenix/orderbook?${query}`, { cache: "no-store" });
         const payload = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(payload.error || "Phoenix order book request failed.");
+        if (!response.ok) throw new Error(payload.error || livePayload.error || "Phoenix order book request failed.");
         if (cancelled) return;
         setBook(payload);
-        setBookStatus(`Live REST snapshot · ${new Date(payload.updatedAt).toLocaleTimeString()}`);
+        setBookStatus(`REST fallback · WebSocket ${bookFeed?.health || "connecting"} · ${new Date(payload.updatedAt).toLocaleTimeString()}`);
       } catch (error) {
         if (!cancelled) {
           setBook(null);
@@ -1611,7 +1622,7 @@ function PhoenixPerpsWorkspace() {
       }
     }
     loadBook();
-    const timer = setInterval(loadBook, 5000);
+    const timer = setInterval(loadBook, 1500);
     return () => { cancelled = true; clearInterval(timer); };
   }, [selectedSymbol]);
 
