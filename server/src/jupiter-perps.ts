@@ -89,3 +89,81 @@ export async function getJupiterPerpsPositions(walletAddress: string) {
 
   return { walletAddress, positions, count: positions.length, source: "Jupiter Perps API", executionEnabled: false };
 }
+
+
+export interface JupiterOpenPositionInput {
+  walletAddress: string;
+  asset: "BTC" | "ETH" | "SOL";
+  side: "long" | "short";
+  collateralUsdc: string;
+  leverage: string;
+}
+
+function decimalToBaseUnits(value: string, decimals: number): string {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(value);
+  if (!match) throw new Error("Collateral must be a positive decimal amount.");
+  const whole = match[1];
+  const fraction = match[2] ?? "";
+  if (fraction.length > decimals) throw new Error("Collateral precision is too large.");
+  const units = BigInt(whole) * (10n ** BigInt(decimals))
+    + BigInt((fraction + "0".repeat(decimals)).slice(0, decimals) || "0");
+  if (units <= 0n) throw new Error("Collateral must be greater than zero.");
+  return units.toString();
+}
+
+export async function buildJupiterPerpsOpenPosition(input: JupiterOpenPositionInput) {
+  const inputTokenAmount = decimalToBaseUnits(input.collateralUsdc, 6);
+  const response = await fetch(`${JUPITER_PERPS_API}/positions/increase`, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({
+      asset: input.asset,
+      inputToken: "USDC",
+      inputTokenAmount,
+      leverage: input.leverage,
+      maxSlippageBps: "100",
+      side: input.side,
+      walletAddress: input.walletAddress,
+    }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  const payload = objectValue(await response.json().catch(() => ({})));
+  if (!response.ok) {
+    const detail = typeof payload.error === "string" ? payload.error : `HTTP ${response.status}`;
+    throw new Error(`Jupiter could not build the position transaction: ${detail}`);
+  }
+  if (typeof payload.serializedTxBase64 !== "string" || !payload.serializedTxBase64) {
+    throw new Error("Jupiter did not return a serialized transaction.");
+  }
+  const quote = objectValue(payload.quote);
+  const normalizedQuote = {
+    side: typeof quote.side === "string" ? quote.side : input.side,
+    leverage: finiteOrNull(quote.leverage),
+    averagePriceUsd: rawUsdOrNull(quote.averagePriceUsd),
+    collateralUsdDelta: rawUsdOrNull(quote.collateralUsdDelta),
+    liquidationPriceUsd: rawUsdOrNull(quote.liquidationPriceUsd),
+    openFeeUsd: rawUsdOrNull(quote.openFeeUsd),
+    outstandingBorrowFeeUsd: rawUsdOrNull(quote.outstandingBorrowFeeUsd),
+    positionCollateralUsd: rawUsdOrNull(quote.positionCollateralUsd),
+    positionSizeUsd: rawUsdOrNull(quote.positionSizeUsd),
+    priceImpactFeeBps: finiteOrNull(quote.priceImpactFeeBps),
+    priceImpactFeeUsd: rawUsdOrNull(quote.priceImpactFeeUsd),
+    sizeUsdDelta: rawUsdOrNull(quote.sizeUsdDelta),
+  };
+  return {
+    venue: "jupiter-perps",
+    network: "mainnet",
+    chain: "solana",
+    asset: input.asset,
+    side: input.side,
+    collateralToken: "USDC",
+    collateralAmount: input.collateralUsdc,
+    maxSlippageBps: 100,
+    quote: normalizedQuote,
+    serializedTxBase64: payload.serializedTxBase64,
+    txMetadata: objectValue(payload.txMetadata),
+    signingRequired: true,
+    executionEnabled: false,
+    note: "Unsigned mainnet transaction only. The connected wallet must explicitly sign and submit it.",
+  };
+}
