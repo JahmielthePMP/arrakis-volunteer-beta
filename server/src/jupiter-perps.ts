@@ -41,6 +41,12 @@ export async function getJupiterPerpsMarketStats() {
     JUPITER_PERPS_MARKETS.map(async (market) => {
       const query = new URLSearchParams({ mint: market.mint });
       const payload = await jupiterGet<Record<string, unknown>>(`/market-stats?${query}`);
+      let pool: Record<string, unknown> = {};
+      try {
+        pool = await jupiterGet<Record<string, unknown>>(`/pool-info?${query}`);
+      } catch {
+        // Keep the market row; pool liquidity and fee fields remain unavailable.
+      }
       return {
         venue: "jupiter-perps",
         network: "mainnet",
@@ -53,6 +59,13 @@ export async function getJupiterPerpsMarketStats() {
         high24h: finiteOrNull(payload.priceHigh24H),
         low24h: finiteOrNull(payload.priceLow24H),
         volume24h: finiteOrNull(payload.volume),
+        openFeePercent: finiteOrNull(pool.openFeePercent),
+        longBorrowRatePercent: finiteOrNull(pool.longBorrowRatePercent),
+        shortBorrowRatePercent: finiteOrNull(pool.shortBorrowRatePercent),
+        longUtilizationPercent: finiteOrNull(pool.longUtilizationPercent),
+        shortUtilizationPercent: finiteOrNull(pool.shortUtilizationPercent),
+        longAvailableLiquidity: finiteOrNull(pool.longAvailableLiquidity),
+        shortAvailableLiquidity: finiteOrNull(pool.shortAvailableLiquidity),
         updatedAt: new Date().toISOString(),
         executionEnabled: false,
       };
