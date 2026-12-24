@@ -1,0 +1,273 @@
+// Managed live perpetual feeds for Hyperliquid and dYdX. Built on the shared
+// market-data layer: ConnectionTracker and handleTransportEvent for state, a
+// FeedTransport for I/O, and FeedStore for observations. Only schemas confirmed in
+// the official docs are parsed. Nothing here submits orders.
+//
+// Verified schemas:
+//   Hyperliquid activeAssetCtx: subscribe {method:"subscribe", subscription:{type:"activeAssetCtx", coin}};
+//     message {channel:"activeAssetCtx", data:{coin, ctx:{markPx, oraclePx, funding, openInterest, ...}}}.
+//   dYdX v4_trades: subscribe {type:"subscribe", channel:"v4_trades", id, batched:false};
+//     update contents {trades: [{id, createdAt, side, price, size, type}]}.
+// Not implemented because the schema is not confirmed: dYdX v4_orderbook level
+// fields, the dYdX markets channel, and every Drift endpoint.
+
+import type { FeedName } from "./market-data/connector.js";
+import { FeedStore } from "./market-data/feed-store.js";
+import {
+  type BackoffPolicy,
+  backoffDelayMs,
+  ConnectionTracker,
+  type FeedTransport,
+  handleTransportEvent,
+  type TransportEvent,
+} from "./market-data/transport.js";
+import {
+  type FeedIdentity,
+  type Observation,
+  type SourceMetadata,
+  unavailableObservation,
+} from "./market-data/observation.js";
+import { strictNumeric } from "./dydx-normalization.js";
+
+export type FeedNetwork = "testnet" | "mainnet";
+
+// dYdX WebSocket endpoints, verified on docs.dydx.xyz/interaction/endpoints.
+export const DYDX_WS_URL: Record<FeedNetwork, string> = {
+  mainnet: "wss://indexer.dydx.trade/v4/ws",
+  testnet: "wss://indexer.v4testnet.dydx.exchange/v4/ws",
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function meta(source: string, receivedAt: number, venueSymbol: string): SourceMetadata {
+  return {
+    venueSymbol,
+    source,
+    sourceTimestamp: null,
+    receivedAt,
+    sequence: null,
+    slot: null,
+    freshnessBasis: "receipt_time",
+  };
+}
+
+export function hyperliquidActiveAssetCtxSubscription(coin: string): unknown {
+  return { method: "subscribe", subscription: { type: "activeAssetCtx", coin } };
+}
+
+export function dydxTradesSubscription(ticker: string): unknown {
+  return { type: "subscribe", channel: "v4_trades", id: ticker, batched: false };
+}
+
+/**
+ * Parses one Hyperliquid activeAssetCtx message into perp observations for mark,
+ * oracle, funding and open interest. A non-numeric field becomes an unavailable
+ * observation (reason invalid_value), never zero. Other channels yield nothing.
+ */
+export function parseHyperliquidActiveAssetCtx(
+  payload: unknown,
+  network: FeedNetwork,
+  receivedAt: number,
+): Observation<unknown>[] {
+  if (!isRecord(payload) || payload.channel !== "activeAssetCtx" || !isRecord(payload.data)) return [];
+  const { coin, ctx } = payload.data;
+  if (typeof coin !== "string" || coin.length === 0 || !isRecord(ctx)) return [];
+
+  const instrumentId = `${coin}-PERP`;
+  const fields: Array<[FeedName, unknown]> = [
+    ["mark", ctx.markPx],
+    ["oracle", ctx.oraclePx],
+    ["funding", ctx.funding],
+    ["openInterest", ctx.openInterest],
+  ];
+  return fields.map(([feed, raw]) => {
+    const identity: FeedIdentity = { venue: "hyperliquid", network, instrumentId, feed };
+    const value = strictNumeric(raw);
+    const source = meta("ws:activeAssetCtx", receivedAt, coin);
+    return value === null
+      ? unavailableObservation(identity, source, "invalid_value")
+      : { identity, value, reason: "ok", meta: source };
+  });
+}
+
+export interface DydxTradeRecord {
+  id: string;
+  createdAt: string;
+  side: string;
+  price: number;
+  size: number;
+  type: string;
+}
+
+/**
+ * Parses one dYdX v4_trades update. Rows that fail validation are dropped, never
+ * zero-filled. Returns one observation for the batch, or none when no row is valid.
+ */
+export function parseDydxTradesMessage(
+  payload: unknown,
+  network: FeedNetwork,
+  receivedAt: number,
+): Observation<unknown>[] {
+  if (!isRecord(payload) || payload.channel !== "v4_trades" || typeof payload.id !== "string") return [];
+  if (!isRecord(payload.contents) || !Array.isArray(payload.contents.trades)) return [];
+
+  const trades: DydxTradeRecord[] = [];
+  for (const row of payload.contents.trades) {
+    if (!isRecord(row)) continue;
+    const price = strictNumeric(row.price);
+    const size = strictNumeric(row.size);
+    if (
+      price === null || size === null
+      || typeof row.id !== "string" || typeof row.createdAt !== "string"
+      || typeof row.side !== "string" || typeof row.type !== "string"
+    ) continue;
+    trades.push({ id: row.id, createdAt: row.createdAt, side: row.side, price, size, type: row.type });
+  }
+  if (trades.length === 0) return [];
+
+  const ticker = payload.id;
+  const identity: FeedIdentity = {
+    venue: "dydx",
+    network,
+    instrumentId: `${ticker.replace(/-USD$/, "")}-PERP`,
+    feed: "trades",
+  };
+  return [{ identity, value: trades, reason: "ok", meta: meta("ws:v4_trades", receivedAt, ticker) }];
+}
+
+export interface ManagedFeedOptions {
+  venue: string;
+  network: FeedNetwork;
+  transport: FeedTransport;
+  store: FeedStore;
+  parse: (payload: unknown, receivedAt: number) => Observation<unknown>[];
+  clock: () => number;
+  schedule?: (fn: () => void, delayMs: number) => void;
+  policy?: BackoffPolicy;
+}
+
+/**
+ * One managed venue feed: connects through the transport, routes messages through
+ * the parser into FeedStore, invalidates the venue/network's feeds on disconnect,
+ * and reconnects with backoff. A failure here is contained to this feed.
+ */
+export class ManagedPerpFeed {
+  private readonly tracker: ConnectionTracker;
+  private readonly schedule: (fn: () => void, delayMs: number) => void;
+  private stopped = true;
+  private drops = 0;
+
+  constructor(private readonly options: ManagedFeedOptions) {
+    this.tracker = new ConnectionTracker(options.venue, options.policy);
+    this.schedule = options.schedule ?? ((fn, delayMs) => { setTimeout(fn, delayMs); });
+  }
+
+  health() {
+    return this.tracker.health();
+  }
+
+  async start(): Promise<void> {
+    // Idempotent: a second start while running must not open a second connection
+    // or a second subscription.
+    if (!this.stopped) return;
+    this.stopped = false;
+    await this.connect();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.tracker.onStopped();
+    await this.options.transport.close();
+  }
+
+  private async connect(): Promise<void> {
+    if (this.stopped) return;
+    this.tracker.onConnecting();
+    try {
+      await this.options.transport.connect((event, nowMs) => this.onEvent(event, nowMs));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const delay = this.tracker.onFailure(message);
+      if (delay !== null && !this.stopped) this.schedule(() => { void this.connect(); }, delay);
+    }
+  }
+
+  private onEvent(event: TransportEvent, nowMs: number): void {
+    if (this.stopped) return;
+    handleTransportEvent(this.tracker, event, nowMs);
+
+    if (event.kind === "open") {
+      this.drops = 0;
+      return;
+    }
+    if (event.kind === "message") {
+      for (const observation of this.options.parse(event.payload, nowMs)) {
+        this.options.store.put(observation);
+      }
+      return;
+    }
+    // close: every feed of this venue and network is stale at the moment of disconnect.
+    this.options.store.invalidateVenueNetwork(this.options.venue, this.options.network, nowMs);
+    this.drops += 1;
+    this.schedule(() => { void this.connect(); }, backoffDelayMs(this.drops, this.options.policy));
+  }
+}
+
+export interface WebSocketLike {
+  send(data: string): void;
+  close(): void;
+  addEventListener(type: string, listener: (event: { data?: unknown }) => void): void;
+}
+
+/**
+ * Real WebSocket transport. Sends its subscription messages on open and forwards
+ * parsed JSON frames as message events. The socket factory is injectable so the
+ * transport can be exercised without a network.
+ */
+export class WebSocketFeedTransport implements FeedTransport {
+  private socket: WebSocketLike | null = null;
+
+  constructor(
+    private readonly url: string,
+    private readonly subscriptions: unknown[],
+    private readonly clock: () => number = () => Date.now(),
+    private readonly factory: (url: string) => WebSocketLike = (u) =>
+      new WebSocket(u) as unknown as WebSocketLike,
+  ) {}
+
+  connect(onEvent: (event: TransportEvent, nowMs: number) => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const socket = this.factory(this.url);
+      this.socket = socket;
+      let opened = false;
+      socket.addEventListener("open", () => {
+        opened = true;
+        for (const message of this.subscriptions) socket.send(JSON.stringify(message));
+        onEvent({ kind: "open" }, this.clock());
+        resolve();
+      });
+      socket.addEventListener("message", (event) => {
+        let payload: unknown;
+        try {
+          payload = JSON.parse(String(event.data));
+        } catch {
+          return;
+        }
+        onEvent({ kind: "message", payload }, this.clock());
+      });
+      socket.addEventListener("error", () => {
+        if (!opened) reject(new Error("WebSocket connection failed"));
+      });
+      socket.addEventListener("close", () => {
+        if (!opened) reject(new Error("WebSocket closed before opening"));
+        else onEvent({ kind: "close", reason: "socket closed" }, this.clock());
+      });
+    });
+  }
+
+  async close(): Promise<void> {
+    this.socket?.close();
+    this.socket = null;
+  }
+}

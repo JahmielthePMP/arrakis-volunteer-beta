@@ -13,6 +13,16 @@ import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
+import { createPerpHistoryRegistry, findHistoryConnector } from "./venue-connectors.js";
+import { buildLiveFeeds } from "./live-feeds.js";
+import { FeedStore } from "./market-data/feed-store.js";
+import {
+  chooseIntervalForRange,
+  describeCoverage,
+  HISTORICAL_KLINE_INTERVAL_MS,
+  HISTORICAL_MAX_CANDLES,
+  HISTORY_FLOOR_MS,
+} from "./historical-klines.js";
 
 // Diagnostic only: the most recent sampler outcome when no spread was stored.
 // Never written to spread_history and never reported as a spread value.
@@ -2430,14 +2440,27 @@ app.get("/api/reference/prices", async (_req, res) => {
   }
 });
 
+const perpHistoryRegistry = createPerpHistoryRegistry(process.env);
+
 app.get("/api/reference/klines", async (req, res) => {
   const querySchema = z.object({
-    asset: z.enum(["ETH", "SOL", "BNB"]).default("SOL"),
+    asset: z.enum(["BTC", "ETH", "SOL", "BNB"]).default("SOL"),
     interval: z.enum([
       "1m", "3m", "5m", "15m", "30m", "1h", "2h",
       "4h", "6h", "8h", "12h", "1d", "3d", "1w", "1M",
     ]).default("1h"),
     limit: z.coerce.number().int().min(1).max(500).default(100),
+    // Historical window (optional). When startTime is given the route returns
+    // paginated spot history for [startTime, endTime); otherwise it returns the
+    // latest `limit` candles as before.
+    startTime: z.coerce.number().int().positive().optional(),
+    endTime: z.coerce.number().int().positive().optional(),
+    // Source selection. "binance" (default) is supplementary SPOT reference data.
+    // "hyperliquid" and "dydx" return venue-native PERPETUAL candles and need a
+    // market (e.g. BTC-PERP) and a network. Perpetual history requires startTime.
+    venue: z.enum(["binance", "hyperliquid", "dydx"]).default("binance"),
+    network: z.enum(["mainnet", "testnet"]).default("mainnet"),
+    market: z.string().trim().min(1).max(40).optional(),
   });
 
   const parsed = querySchema.safeParse(req.query);
@@ -2449,6 +2472,107 @@ app.get("/api/reference/klines", async (req, res) => {
     });
   }
 
+  if (parsed.data.venue !== "binance") {
+    const { venue, network, market, startTime } = parsed.data;
+    if (startTime === undefined) {
+      return res.status(400).json({ error: "Perpetual candles require startTime and endTime." });
+    }
+    const endTime = parsed.data.endTime ?? Date.now();
+    const connector = findHistoryConnector(perpHistoryRegistry, venue, network);
+    if (connector === null) {
+      return res.status(400).json({ error: `No ${network} connector is registered for ${venue}.` });
+    }
+    const instrumentId = market ?? "BTC-PERP";
+    try {
+      const result = await connector.historyDetailed(instrumentId, "candles", {
+        startTime,
+        endTime,
+        interval: parsed.data.interval,
+      });
+      if (result.observation.reason !== "ok") {
+        const status = result.observation.reason === "unsupported" ? 400 : 502;
+        return res.status(status).json({
+          error: result.observation.reason === "unsupported"
+            ? `${venue} does not support ${parsed.data.interval} candles.`
+            : `${venue} perpetual candles are temporarily unavailable.`,
+          venue,
+          network,
+          instrumentKind: "perpetual",
+        });
+      }
+      const candles = result.observation.value ?? [];
+      return res.json({
+        venue,
+        network,
+        symbol: instrumentId,
+        interval: parsed.data.interval,
+        instrumentKind: "perpetual",
+        range: { startTime, endTime },
+        effectiveRange: { startTime: result.effectiveStartTime, endTime },
+        truncated: result.truncated,
+        candles,
+        count: candles.length,
+        rejectedRows: result.rejectedRows,
+        requests: result.requests,
+        metadata: {
+          source: result.observation.meta.source,
+          receivedAt: result.observation.meta.receivedAt,
+          supplementary: false,
+        },
+      });
+    } catch (error) {
+      console.error("Perpetual candles request failed:", error instanceof Error ? error.message : "unknown error");
+      return res.status(400).json({ error: error instanceof Error ? error.message : "Invalid perpetual candle request." });
+    }
+  }
+
+  if (parsed.data.startTime !== undefined) {
+    const { startTime } = parsed.data;
+    const endTime = parsed.data.endTime ?? Date.now();
+    if (endTime <= startTime) {
+      return res.status(400).json({ error: "endTime must be after startTime." });
+    }
+    if (startTime < HISTORY_FLOOR_MS) {
+      return res.status(400).json({ error: "startTime is before the earliest supported spot history (2017-01-01)." });
+    }
+    const interval = parsed.data.interval;
+    if (chooseIntervalForRange(startTime, endTime, interval) === null) {
+      return res.status(400).json({
+        error: "The requested range is too large for this interval. Choose a coarser interval or a shorter range.",
+        maxCandles: HISTORICAL_MAX_CANDLES,
+      });
+    }
+    try {
+      const result = await getReferenceProvider().fetchHistoricalKlines(
+        parsed.data.asset as ReferenceAsset,
+        interval,
+        startTime,
+        endTime,
+      );
+      const intervalMs = HISTORICAL_KLINE_INTERVAL_MS[interval];
+      const coverage = describeCoverage(result.data, startTime, endTime, intervalMs);
+      return res.json({
+        venue: "binance",
+        instrumentKind: "spot",
+        supplementary: true,
+        asset: parsed.data.asset,
+        interval,
+        range: { startTime, endTime },
+        candles: result.data,
+        count: result.data.length,
+        coverage,
+        metadata: result.metadata,
+      });
+    } catch (error) {
+      if (error instanceof ReferenceConfigError) {
+        console.error("Reference provider configuration error:", error.message);
+        return res.status(500).json({ error: "Reference market data is misconfigured." });
+      }
+      console.error("Historical candles request failed:", error instanceof Error ? error.message : "unknown error");
+      return res.status(502).json({ error: "Reference market data is temporarily unavailable." });
+    }
+  }
+
   try {
     const result = await getReferenceProvider().fetchKlines(
       parsed.data.asset as ReferenceAsset,
@@ -2457,6 +2581,9 @@ app.get("/api/reference/klines", async (req, res) => {
     );
 
     return res.json({
+      venue: "binance",
+      instrumentKind: "spot",
+      supplementary: true,
       asset: parsed.data.asset,
       interval: parsed.data.interval,
       candles: result.data,
@@ -4332,8 +4459,19 @@ app.post("/api/assistant", async (req, res) => {
 // network request, so an upstream market-data outage cannot block startup.
 assertReferenceProviderConfig();
 
+// Live venue feeds (Hyperliquid activeAssetCtx, dYdX v4_trades). Read-only market
+// data; nothing here places orders. Feeds are built once and started only after
+// the HTTP server is listening. Their failures are logged and never thrown.
+const liveFeedStore = new FeedStore();
+const liveFeeds = buildLiveFeeds(process.env, liveFeedStore);
+
 const server = app.listen(port, "0.0.0.0", () => {
   console.log(`ARRAKIS API listening on port ${port}`);
+  void liveFeeds.startAll().then((failures) => {
+    for (const failure of failures) {
+      console.error(`Live feed failed to start: ${failure.key}: ${failure.error}`);
+    }
+  });
 });
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
@@ -4347,6 +4485,11 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   clearInterval(spreadHistorySampleTimer);
   clearInterval(paperMatcherTimer);
   clearTimeout(initialPaperMatcherTimer);
+
+  // Stop live venue feeds and their reconnect timers. Failures are logged, not fatal.
+  await liveFeeds.stopAll().catch((error: unknown) => {
+    console.error("Live feed shutdown error:", error instanceof Error ? error.message : error);
+  });
 
   const forceExitTimer = setTimeout(() => {
     console.error("Graceful shutdown timed out. Forcing process exit.");

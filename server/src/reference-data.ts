@@ -1,5 +1,11 @@
 
-export type ReferenceAsset = "ETH" | "SOL" | "BNB";
+import {
+  BINANCE_KLINES_MAX_PER_REQUEST,
+  mergeHistoricalCandles,
+  planHistoricalFetch,
+} from "./historical-klines.js";
+
+export type ReferenceAsset = "BTC" | "ETH" | "SOL" | "BNB";
 
 export type ReferenceProviderName = "binance" | "coinbase" | "kraken";
 
@@ -37,6 +43,19 @@ export interface ReferenceProvider {
     asset: ReferenceAsset,
     interval: string,
     limit: number,
+  ): Promise<ReferenceCandle[]>;
+  fetchKlinesWindow(
+    asset: ReferenceAsset,
+    interval: string,
+    startTime: number,
+    endTime: number,
+    limit: number,
+  ): Promise<ReferenceCandle[]>;
+  fetchHistoricalKlines(
+    asset: ReferenceAsset,
+    interval: string,
+    startTime: number,
+    endTime: number,
   ): Promise<ReferenceCandle[]>;
   fetchOrderBook(
     asset: ReferenceAsset,
@@ -252,6 +271,35 @@ export const binanceReferenceProvider: ReferenceProvider = {
     return validateBinanceKlines(raw);
   },
 
+  // Paginated historical spot candles. Windows are fetched sequentially, so the
+  // upstream load stays bounded and each batch respects the per-request cap.
+  async fetchHistoricalKlines(asset, interval, startTime, endTime) {
+    const plan = planHistoricalFetch({ interval, startTime, endTime });
+    const batches: ReferenceCandle[][] = [];
+    for (const window of plan.windows) {
+      batches.push(
+        await binanceReferenceProvider.fetchKlinesWindow(
+          asset,
+          interval,
+          window.startTime,
+          window.endTime,
+          BINANCE_KLINES_MAX_PER_REQUEST,
+        ),
+      );
+    }
+    return mergeHistoricalCandles(batches, startTime, endTime);
+  },
+  async fetchKlinesWindow(asset, interval, startTime, endTime, limit) {
+    const raw = await fetchBinance<unknown>(
+      `/klines?symbol=${asset}USDT&interval=${encodeURIComponent(interval)}&startTime=${startTime}&endTime=${endTime}&limit=${limit}`,
+    );
+
+    // Binance returns an empty array when the window has no data; that is valid,
+    // not an error, for history before the listing date.
+    if (Array.isArray(raw) && raw.length === 0) return [];
+    return validateBinanceKlines(raw);
+  },
+
   async fetchOrderBook(asset, limit) {
     const raw = await fetchBinance<unknown>(
       `/depth?symbol=${asset}USDT&limit=${limit}`,
@@ -423,6 +471,21 @@ interface CachedReferenceProvider {
     limit: number,
   ): Promise<ReferenceResult<ReferenceCandle[]>>;
 
+  fetchKlinesWindow(
+    asset: ReferenceAsset,
+    interval: string,
+    startTime: number,
+    endTime: number,
+    limit: number,
+  ): Promise<ReferenceResult<ReferenceCandle[]>>;
+
+  fetchHistoricalKlines(
+    asset: ReferenceAsset,
+    interval: string,
+    startTime: number,
+    endTime: number,
+  ): Promise<ReferenceResult<ReferenceCandle[]>>;
+
   fetchOrderBook(
     asset: ReferenceAsset,
     limit: number,
@@ -449,6 +512,29 @@ const cachedBinanceReferenceProvider: CachedReferenceProvider = {
       60_000,
       300_000,
       () => binanceReferenceProvider.fetchKlines(asset, interval, limit),
+    );
+  },
+
+  // Window bounds are part of the key: two different ranges never share an entry.
+  fetchKlinesWindow(asset: ReferenceAsset, interval: string, startTime: number, endTime: number, limit: number) {
+    return withReferenceCache<ReferenceCandle[]>(
+      "binance",
+      `klines-window:${asset}:${interval}:${startTime}:${endTime}:${limit}`,
+      300_000,
+      600_000,
+      () => binanceReferenceProvider.fetchKlinesWindow(asset, interval, startTime, endTime, limit),
+    );
+  },
+
+  // Whole-range history is cached under its full window, so a changed range
+  // never reuses another range's entry.
+  fetchHistoricalKlines(asset: ReferenceAsset, interval: string, startTime: number, endTime: number) {
+    return withReferenceCache<ReferenceCandle[]>(
+      "binance",
+      `klines-history:${asset}:${interval}:${startTime}:${endTime}`,
+      300_000,
+      600_000,
+      () => binanceReferenceProvider.fetchHistoricalKlines(asset, interval, startTime, endTime),
     );
   },
 
