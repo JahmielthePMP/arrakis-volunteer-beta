@@ -60,6 +60,106 @@ export function dydxTradesSubscription(ticker: string): unknown {
   return { type: "subscribe", channel: "v4_trades", id: ticker, batched: false };
 }
 
+export function phoenixMarketStatsSubscription(symbols: string[]): unknown {
+  return { type: "subscribe", subscription: { channel: "marketStatsV2", symbols } };
+}
+
+export function phoenixL2BookSubscription(coin: string): unknown {
+  return { type: "subscribe", subscription: { channel: "l2Book", coin, bypassExecutionBand: true } };
+}
+
+/** Parses Phoenix's marketStatsV2 batch into distinct mark, oracle, funding and OI observations. */
+export function parsePhoenixMarketStatsV2(payload: unknown, receivedAt: number): Observation<unknown>[] {
+  if (!isRecord(payload) || payload.channel !== "marketStatsV2" || !Array.isArray(payload.stats)) return [];
+  const slotValue = strictNumeric(payload.slot);
+  const slot = slotValue !== null && Number.isSafeInteger(slotValue) && slotValue >= 0 ? slotValue : null;
+  const observations: Observation<unknown>[] = [];
+  for (const row of payload.stats) {
+    if (!isRecord(row) || typeof row.symbol !== "string" || !row.symbol.trim()) continue;
+    const symbol = row.symbol.trim().toUpperCase();
+    const instrumentId = `${symbol}-PERP`;
+    const timestamp = strictNumeric(row.timestamp);
+    const source: SourceMetadata = {
+      venueSymbol: symbol,
+      source: "ws:marketStatsV2",
+      sourceTimestamp: timestamp !== null && timestamp > 0 ? timestamp * 1000 : null,
+      receivedAt,
+      sequence: null,
+      slot,
+      freshnessBasis: slot === null ? "receipt_time" : "slot",
+    };
+    const fields: Array<[FeedName, unknown]> = [
+      ["mark", row.markPrice],
+      ["oracle", row.oraclePrice],
+      ["funding", row.currentFundingRate],
+      ["openInterest", row.openInterest],
+    ];
+    for (const [feed, raw] of fields) {
+      const identity: FeedIdentity = { venue: "phoenix", network: "mainnet", instrumentId, feed };
+      const value = strictNumeric(raw);
+      observations.push(value === null
+        ? unavailableObservation(identity, source, "invalid_value")
+        : { identity, value, reason: "ok", meta: source });
+    }
+  }
+  return observations;
+}
+
+/** Parses Phoenix L2 tuples. A crossed, empty or malformed book is unavailable, never zero-filled. */
+export function parsePhoenixL2Book(payload: unknown, receivedAt: number): Observation<unknown>[] {
+  if (!isRecord(payload) || payload.channel !== "l2Book" || typeof payload.coin !== "string") return [];
+  const coin = payload.coin.trim().toUpperCase();
+  if (!coin || !Array.isArray(payload.bids) || !Array.isArray(payload.asks)) return [];
+  const parseSide = (rows: unknown[]): Array<[number, number]> | null => {
+    const levels: Array<[number, number]> = [];
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length < 2) return null;
+      const price = strictNumeric(row[0]);
+      const size = strictNumeric(row[1]);
+      if (price === null || size === null || price <= 0 || size <= 0) return null;
+      levels.push([price, size]);
+    }
+    return levels;
+  };
+  const bids = parseSide(payload.bids);
+  const asks = parseSide(payload.asks);
+  const identity: FeedIdentity = { venue: "phoenix", network: "mainnet", instrumentId: `${coin}-PERP`, feed: "book" };
+  const slotValue = strictNumeric(payload.slot);
+  const slot = slotValue !== null && Number.isSafeInteger(slotValue) && slotValue >= 0 ? slotValue : null;
+  const timestamp = strictNumeric(payload.timestamp);
+  const source: SourceMetadata = {
+    venueSymbol: coin,
+    source: "ws:l2Book",
+    sourceTimestamp: timestamp !== null && timestamp > 0 ? timestamp * 1000 : null,
+    receivedAt,
+    sequence: null,
+    slot,
+    freshnessBasis: slot === null ? "receipt_time" : "slot",
+  };
+  if (!bids || !asks || !bids.length || !asks.length
+    || bids.some((level, index) => index > 0 && level[0] > bids[index - 1][0])
+    || asks.some((level, index) => index > 0 && level[0] < asks[index - 1][0])
+    || bids[0][0] >= asks[0][0]) {
+    return [unavailableObservation(identity, source, "invalid_value")];
+  }
+  const bestBid = bids[0][0];
+  const bestAsk = asks[0][0];
+  const spreadBps = ((bestAsk - bestBid) / ((bestAsk + bestBid) / 2)) * 10_000;
+  return [{
+    identity,
+    value: { bids, asks, bestBid, bestAsk, spreadBps, slot, timestamp },
+    reason: "ok",
+    meta: source,
+  }];
+}
+
+export function parsePhoenixMessage(payload: unknown, receivedAt: number): Observation<unknown>[] {
+  return [
+    ...parsePhoenixMarketStatsV2(payload, receivedAt),
+    ...parsePhoenixL2Book(payload, receivedAt),
+  ];
+}
+
 /**
  * Parses one Hyperliquid activeAssetCtx message into perp observations for mark,
  * oracle, funding and open interest. A non-numeric field becomes an unavailable
