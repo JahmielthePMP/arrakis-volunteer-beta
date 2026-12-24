@@ -2284,6 +2284,138 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, onSelectMarket = ()
   );
 }
 
+function PacificaPositionProtection({ position, solanaWallet, onSubmitted = () => {} }) {
+  const [takeProfit, setTakeProfit] = useState("");
+  const [stopLoss, setStopLoss] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  async function submitProtection() {
+    if (!takeProfit && !stopLoss) {
+      setStatus("Enter a take-profit or stop-loss trigger.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const data = {
+        symbol: position.symbol,
+        side: position.side,
+        ...(takeProfit ? { take_profit: { stop_price: takeProfit, trigger_price_type: "mark_price" } } : {}),
+        ...(stopLoss ? { stop_loss: { stop_price: stopLoss, trigger_price_type: "mark_price" } } : {}),
+      };
+      const result = await signPacificaAction(solanaWallet, "set_position_tpsl", data);
+      setStatus("Position protection updated.");
+      onSubmitted(result);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not update position protection.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", minWidth: 230 }}>
+      <input aria-label="Take profit price" type="number" min="0" step="0.01" placeholder="TP price" value={takeProfit} onChange={(event) => setTakeProfit(event.target.value)} style={{ width: 92 }} />
+      <input aria-label="Stop loss price" type="number" min="0" step="0.01" placeholder="SL price" value={stopLoss} onChange={(event) => setStopLoss(event.target.value)} style={{ width: 92 }} />
+      <button type="button" className="button button-secondary" disabled={busy || !solanaWallet?.wallet?.features?.["solana:signMessage"]?.signMessage} onClick={submitProtection}>{busy ? "Signing…" : "Set TP/SL"}</button>
+      {status && <span className="muted tiny">{status}</span>}
+    </div>
+  );
+}
+
+function PacificaAccountPanel({ solanaWallet, accountData, status, selectedAsset, onRefresh = () => {} }) {
+  const [busyOrder, setBusyOrder] = useState("");
+  const [actionStatus, setActionStatus] = useState("");
+  const walletAddress = solanaWallet?.address || "";
+  const canSign = Boolean(walletAddress && solanaWallet?.wallet?.features?.["solana:signMessage"]?.signMessage);
+  const info = accountData?.accountInfo || {};
+  const positions = Array.isArray(accountData?.positions) ? accountData.positions : [];
+  const orders = Array.isArray(accountData?.openOrders) ? accountData.openOrders : [];
+  const trades = Array.isArray(accountData?.trades) ? accountData.trades : [];
+  const funding = Array.isArray(accountData?.fundingHistory) ? accountData.fundingHistory : [];
+  const balances = Array.isArray(info.spot_balances) ? info.spot_balances : [];
+
+  async function cancelOrder(order) {
+    const orderKey = String(order.order_id);
+    setBusyOrder(orderKey);
+    setActionStatus("Waiting for wallet signature…");
+    try {
+      const isStop = String(order.order_type || "").startsWith("stop");
+      const type = isStop ? "cancel_stop_order" : "cancel_order";
+      await signPacificaAction(solanaWallet, type, { symbol: order.symbol, order_id: Number(order.order_id) });
+      setActionStatus(`Order ${order.order_id} cancellation submitted.`);
+      onRefresh();
+    } catch (error) {
+      setActionStatus(error instanceof Error ? error.message : "Order cancellation failed.");
+    } finally {
+      setBusyOrder("");
+    }
+  }
+
+  async function cancelAll() {
+    setBusyOrder("all");
+    setActionStatus("Waiting for wallet signature…");
+    try {
+      await signPacificaAction(solanaWallet, "cancel_all_orders", { symbol: selectedAsset });
+      setActionStatus(`All ${selectedAsset} open orders cancellation submitted.`);
+      onRefresh();
+    } catch (error) {
+      setActionStatus(error instanceof Error ? error.message : "Cancel-all request failed.");
+    } finally {
+      setBusyOrder("");
+    }
+  }
+
+  return (
+    <section className="panel" style={{ marginTop: 16, padding: 16 }}>
+      <div className="sandbox-section-heading">
+        <div><div className="eyebrow">PACIFICA · ACCOUNT</div><h3>Portfolio, orders & history</h3></div>
+        <span className="sandbox-muted-pill">{walletAddress ? status : "Wallet not connected"}</span>
+      </div>
+      {accountData?.accountInfo ? (
+        <>
+          <div className="sandbox-stats-grid" style={{ margin: "12px 0" }}>
+            <div><span className="muted tiny">Account equity</span><strong>{usd(Number(info.account_equity))}</strong></div>
+            <div><span className="muted tiny">Available to spend</span><strong>{usd(Number(info.available_to_spend))}</strong></div>
+            <div><span className="muted tiny">Available to withdraw</span><strong>{usd(Number(info.available_to_withdraw))}</strong></div>
+            <div><span className="muted tiny">Margin used</span><strong>{usd(Number(info.total_margin_used))}</strong></div>
+            <div><span className="muted tiny">Maker / taker fee</span><strong>{money(Number(info.maker_fee) * 100, 4)}% / {money(Number(info.taker_fee) * 100, 4)}%</strong></div>
+            <div><span className="muted tiny">Open positions / orders</span><strong>{info.positions_count ?? positions.length} / {info.orders_count ?? orders.length}</strong></div>
+          </div>
+          {balances.length > 0 && <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Spot balance</th><th>Total</th><th>Available to withdraw</th><th>Pending</th></tr></thead>
+            <tbody>{balances.map((balance) => <tr key={balance.symbol}><td>{balance.symbol}</td><td>{money(Number(balance.amount), 6)}</td><td>{money(Number(balance.available_to_withdraw), 6)}</td><td>{money(Number(balance.pending_balance), 6)}</td></tr>)}</tbody></table></div>}
+          <div className="sandbox-section-heading" style={{ marginTop: 16 }}><div><div className="eyebrow">OPEN POSITIONS</div><h4>{positions.length} positions</h4></div></div>
+          {positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Margin</th><th>Funding</th><th>Liquidation</th><th>Protect</th></tr></thead>
+            <tbody>{positions.map((position) => <tr key={position.symbol}>
+              <td>{position.symbol}</td><td>{position.side === "bid" ? "LONG" : "SHORT"}</td><td>{money(Number(position.amount), 6)}</td><td>{usd(Number(position.entry_price))}</td><td>{position.margin == null ? "Cross" : usd(Number(position.margin))}</td><td>{usd(Number(position.funding))}</td><td>{position.liquidation_price == null ? "—" : usd(Number(position.liquidation_price))}</td>
+              <td><PacificaPositionProtection position={position} solanaWallet={solanaWallet} onSubmitted={onRefresh} /></td>
+            </tr>)}</tbody></table></div> : <p className="muted small">No open Pacifica positions.</p>}
+          <div className="sandbox-section-heading" style={{ marginTop: 16 }}>
+            <div><div className="eyebrow">OPEN ORDERS</div><h4>{orders.length} orders</h4></div>
+            <button type="button" className="button button-secondary" disabled={!canSign || busyOrder === "all" || orders.length === 0} onClick={cancelAll}>{busyOrder === "all" ? "Signing…" : `Cancel ${selectedAsset} orders`}</button>
+          </div>
+          {orders.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Type</th><th>Side</th><th>Price / Stop</th><th>Size</th><th>Filled</th><th>Reduce only</th><th>Action</th></tr></thead>
+            <tbody>{orders.map((order) => <tr key={order.order_id}>
+              <td>{order.symbol}</td><td>{order.order_type}</td><td>{order.side}</td><td>{order.price || order.stop_price || "Market"}</td><td>{order.initial_amount}</td><td>{order.filled_amount}</td><td>{order.reduce_only ? "Yes" : "No"}</td>
+              <td><button type="button" className="button button-secondary" disabled={!canSign || busyOrder === String(order.order_id)} onClick={() => cancelOrder(order)}>{busyOrder === String(order.order_id) ? "Signing…" : "Cancel"}</button></td>
+            </tr>)}</tbody></table></div> : <p className="muted small">No open Pacifica orders.</p>}
+          <div className="sandbox-section-heading" style={{ marginTop: 16 }}><div><div className="eyebrow">TRADE HISTORY</div><h4>{trades.length} fills</h4></div></div>
+          {trades.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Market</th><th>Event</th><th>Side</th><th>Size</th><th>Price</th><th>Fee</th><th>PnL</th><th>Cause</th></tr></thead>
+            <tbody>{trades.map((trade) => <tr key={trade.history_id}>
+              <td>{trade.created_at ? new Date(trade.created_at).toLocaleString() : "—"}</td><td>{trade.symbol}</td><td>{trade.event_type}</td><td>{trade.side}</td><td>{trade.amount}</td><td>{usd(Number(trade.price))}</td><td>{usd(Number(trade.fee))}</td><td className={Number(trade.pnl) >= 0 ? "positive" : "negative"}>{usd(Number(trade.pnl))}</td><td>{trade.cause}</td>
+            </tr>)}</tbody></table></div> : <p className="muted small">No Pacifica trade history available.</p>}
+          {funding.length > 0 && <div className="sandbox-section-heading" style={{ marginTop: 16 }}><div><div className="eyebrow">FUNDING HISTORY</div><h4>{funding.length} events</h4></div></div>}
+          {funding.length > 0 && <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Market</th><th>Funding</th><th>Rate</th></tr></thead>
+            <tbody>{funding.map((item, index) => <tr key={item.id || `${item.symbol}-${item.created_at}-${index}`}>
+              <td>{item.created_at ? new Date(item.created_at).toLocaleString() : "—"}</td><td>{item.symbol || "—"}</td><td>{usd(Number(item.amount ?? item.funding ?? 0))}</td><td>{item.rate == null ? "—" : `${money(Number(item.rate) * 100, 4)}%`}</td>
+            </tr>)}</tbody></table></div>}
+        </>
+      ) : <p className="muted small">{status}</p>}
+      {actionStatus && <p className="sandbox-footnote" role="status" aria-live="polite">{actionStatus}</p>}
+      {accountData?.partial && <p className="sandbox-footnote">Some Pacifica account history endpoints were unavailable: {accountData.errors?.map((error) => error.section).join(", ")}</p>}
+      {!canSign && walletAddress && <p className="sandbox-footnote">This wallet cannot sign Pacifica actions with Wallet Standard signMessage. Read-only account data remains available.</p>}
+    </section>
+  );
+}
+
 function VelocityPerpsWorkspace() {
   const [markets, setMarkets] = useState([]);
   const [selectedAsset, setSelectedAsset] = useState("SOL");
