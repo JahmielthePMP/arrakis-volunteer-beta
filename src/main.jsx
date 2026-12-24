@@ -1647,7 +1647,80 @@ function SolanaMarketExplorer() {
   );
 }
 
-function PhoenixTraderPanel({ walletAddress, refreshNonce = 0 }) {
+function PhoenixRegisterControl({ solanaWallet, onSubmitted = () => {} }) {
+  const [preview, setPreview] = useState(null);
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const walletAddress = solanaWallet?.address || "";
+  const signingFeature = solanaWallet?.wallet?.features?.["solana:signAndSendTransaction"];
+  const canSign = Boolean(walletAddress && solanaWallet?.account && signingFeature?.signAndSendTransaction);
+
+  async function buildRegistration() {
+    if (!walletAddress) return;
+    setBusy(true);
+    setStatus("Preparing Phoenix trader registration…");
+    try {
+      const response = await apiFetch(`${API_BASE}/api/solana/phoenix/register-trader`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ walletAddress }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || "Phoenix registration could not be prepared.");
+      setPreview(payload);
+      setStatus("Registration transaction ready · no funds moved.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not prepare Phoenix registration.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signAndRegister() {
+    if (!preview?.serializedTxBase64 || !canSign) return;
+    setBusy(true);
+    setStatus("Waiting for wallet approval…");
+    try {
+      const binary = atob(preview.serializedTxBase64);
+      const transaction = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+      const outputs = await signingFeature.signAndSendTransaction({
+        account: solanaWallet.account,
+        chain: "solana:mainnet",
+        transaction,
+        options: { commitment: "confirmed" },
+      });
+      const result = Array.isArray(outputs) ? outputs[0] : outputs;
+      const rawSignature = result?.signature;
+      const signature = typeof rawSignature === "string" ? rawSignature : rawSignature ? encodeSolanaBase58(rawSignature) : "";
+      if (!signature) throw new Error("The wallet did not return a registration signature.");
+      setPreview(null);
+      setStatus(`Phoenix registration submitted · ${signature}`);
+      onSubmitted(signature);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "The wallet did not submit registration.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="panel" style={{ padding: 14, marginTop: 12 }}>
+      <strong>Phoenix trader account required</strong>
+      <p className="muted small">Phoenix registration is separate from wallet connection. It creates the trader account and may require SOL for rent and network fees.</p>
+      {!preview ? <button type="button" className="button button-secondary" disabled={!canSign || busy} onClick={buildRegistration}>{busy ? "Preparing…" : "Prepare Phoenix registration"}</button> : (
+        <>
+          <p className="muted small">Trader account: {preview.traderPda || "—"} · {preview.instructionCount} instructions · {preview.transactionSizeBytes} bytes</p>
+          <button type="button" className="button button-primary" disabled={!canSign || busy} onClick={signAndRegister}>{busy ? "Waiting…" : "Sign & register in wallet"}</button>
+          <button type="button" className="button button-secondary" disabled={busy} onClick={() => setPreview(null)}>Cancel</button>
+        </>
+      )}
+      <p className="sandbox-footnote" role="status" aria-live="polite">{status}</p>
+    </div>
+  );
+}
+
+function PhoenixTraderPanel({ solanaWallet, refreshNonce = 0 }) {
+  const walletAddress = solanaWallet?.address || "";
   const [state, setState] = useState(null);
   const [trades, setTrades] = useState([]);
   const [tradesStatus, setTradesStatus] = useState("Connect a wallet to load Phoenix fills.");
@@ -1744,7 +1817,10 @@ function PhoenixTraderPanel({ walletAddress, refreshNonce = 0 }) {
             </tr>)}</tbody></table></div> : <p className="muted small">{tradesStatus}</p>}
         </>
       ) : (
-        <p className="muted small">{walletAddress ? status + ". Phoenix trader registration is separate from connecting a wallet." : "Connect a wallet to inspect Phoenix trader state. No signature is requested for this read."}</p>
+        <>
+          <p className="muted small">{walletAddress ? status : "Connect a wallet to inspect Phoenix trader state. No signature is requested for this read."}</p>
+          {walletAddress && state && !state.hasTraderAccount && <PhoenixRegisterControl solanaWallet={solanaWallet} onSubmitted={() => window.setTimeout(() => {}, 0) || undefined} />}
+        </>
       )}
       <p className="sandbox-footnote">Phoenix account state is read-only here. It includes collateral, risk state, positions, open orders and configured triggers when a trader account exists. Order placement and cancellation are not yet wired.</p>
     </section>
@@ -1997,7 +2073,7 @@ function PhoenixPerpsWorkspace({ solanaWallet }) {
         </div>
       )}
       <PhoenixLimitOrderTicket solanaWallet={solanaWallet} selectedMarket={selectedMarket} onSubmitted={() => setRefreshNonce((value) => value + 1)} />
-      <PhoenixTraderPanel walletAddress={solanaWallet?.address || null} refreshNonce={refreshNonce} />
+      <PhoenixTraderPanel solanaWallet={solanaWallet} refreshNonce={refreshNonce} />
       <p className="sandbox-footnote">Phoenix market metadata and order-book snapshots are live public data. Account state is read-only; Phoenix order placement and cancellation are not yet wired.</p>
     </section>
   );
