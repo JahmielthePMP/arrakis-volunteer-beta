@@ -1662,7 +1662,12 @@ function SolanaMarketExplorer() {
           </table>
         </div>
       ) : <p className="muted small">{markets.length ? "No markets match that search." : status}</p>}
-      <p className="sandbox-footnote">Venue price bases are kept separate: Jupiter reference price, Phoenix mark, Velocity oracle. Funding and volume are shown only when supplied by the venue. This discovery layer does not imply execution support.</p>
+      <div className="sandbox-stats-grid" style={{ marginTop: 14 }}>
+        <div><span className="muted tiny">Jupiter Perps</span><strong>Market orders · TP/SL · close</strong></div>
+        <div><span className="muted tiny">Phoenix</span><strong>Limit · post-only · TP/SL</strong></div>
+        <div><span className="muted tiny">Velocity</span><strong>Live DLOB · trades · candles</strong></div>
+      </div>
+      <p className="sandbox-footnote">Venue price bases stay distinct: Jupiter reference, Phoenix mark, Velocity oracle. Stop-limit, trailing-stop and TWAP order entry, plus Phoenix order cancellation, are not exposed as executable controls yet.</p>
     </section>
   );
 }
