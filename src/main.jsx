@@ -2359,6 +2359,31 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
   );
 }
 
+function PacificaPositionCloseControl({ position, solanaWallet, onSubmitted = () => {} }) {
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  async function closePosition() {
+    setBusy(true);
+    setStatus("Waiting for wallet signature…");
+    try {
+      await signPacificaAction(solanaWallet, "create_market_order", {
+        symbol: position.symbol,
+        amount: String(position.amount),
+        side: position.side === "bid" ? "ask" : "bid",
+        slippage_percent: "0.5",
+        reduce_only: true,
+      });
+      setStatus("Reduce-only close submitted.");
+      onSubmitted();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Position close failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div><button type="button" className="button button-secondary" disabled={busy || !solanaWallet?.wallet?.features?.["solana:signMessage"]?.signMessage} onClick={closePosition}>{busy ? "Signing…" : "Close"}</button>{status && <span className="muted tiny">{status}</span>}</div>;
+}
+
 function PacificaPositionProtection({ position, solanaWallet, onSubmitted = () => {} }) {
   const [takeProfit, setTakeProfit] = useState("");
   const [stopLoss, setStopLoss] = useState("");
@@ -2460,10 +2485,10 @@ function PacificaAccountPanel({ solanaWallet, accountData, status, selectedAsset
           {balances.length > 0 && <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Spot balance</th><th>Total</th><th>Available to withdraw</th><th>Pending</th></tr></thead>
             <tbody>{balances.map((balance) => <tr key={balance.symbol}><td>{balance.symbol}</td><td>{money(Number(balance.amount), 6)}</td><td>{money(Number(balance.available_to_withdraw), 6)}</td><td>{money(Number(balance.pending_balance), 6)}</td></tr>)}</tbody></table></div>}
           <div className="sandbox-section-heading" style={{ marginTop: 16 }}><div><div className="eyebrow">OPEN POSITIONS</div><h4>{positions.length} positions</h4></div></div>
-          {positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Margin</th><th>Funding</th><th>Liquidation</th><th>Protect</th></tr></thead>
+          {positions.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Market</th><th>Side</th><th>Size</th><th>Entry</th><th>Margin</th><th>Funding</th><th>Liquidation</th><th>Protect</th><th>Close</th></tr></thead>
             <tbody>{positions.map((position) => <tr key={position.symbol}>
               <td>{position.symbol}</td><td>{position.side === "bid" ? "LONG" : "SHORT"}</td><td>{money(Number(position.amount), 6)}</td><td>{usd(Number(position.entry_price))}</td><td>{position.margin == null ? "Cross" : usd(Number(position.margin))}</td><td>{usd(Number(position.funding))}</td><td>{position.liquidation_price == null ? "—" : usd(Number(position.liquidation_price))}</td>
-              <td><PacificaPositionProtection position={position} solanaWallet={solanaWallet} onSubmitted={onRefresh} /></td>
+              <td><PacificaPositionProtection position={position} solanaWallet={solanaWallet} onSubmitted={onRefresh} /></td><td><PacificaPositionCloseControl position={position} solanaWallet={solanaWallet} onSubmitted={onRefresh} /></td>
             </tr>)}</tbody></table></div> : <p className="muted small">No open Pacifica positions.</p>}
           <div className="sandbox-section-heading" style={{ marginTop: 16 }}>
             <div><div className="eyebrow">OPEN ORDERS</div><h4>{orders.length} orders</h4></div>
