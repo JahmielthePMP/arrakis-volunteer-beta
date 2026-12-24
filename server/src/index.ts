@@ -2990,9 +2990,25 @@ app.get("/api/solana/markets", async (_req, res) => {
       ...market, priceBasis: "reference", referencePrice: market.price,
     })) : []),
     ...phoenixLiveMarkets,
-    ...(velocity.status === "fulfilled" ? velocity.value.markets.map((market) => ({
-      ...market, priceBasis: "oracle", referencePrice: market.oraclePrice,
-    })) : []),
+    ...(velocity.status === "fulfilled" ? velocity.value.markets.map((market) => {
+      const liveBook = liveFeedStore.get<Record<string, unknown>>({
+        venue: "velocity", network: "mainnet", instrumentId: market.symbol, feed: "book",
+      })?.value;
+      const spread = liveBook && typeof liveBook === "object"
+        ? Number((liveBook as Record<string, unknown>).spreadBps)
+        : NaN;
+      const liveOracle = liveBook && typeof liveBook === "object"
+        ? Number((liveBook as Record<string, unknown>).oraclePrice)
+        : NaN;
+      return {
+        ...market,
+        oraclePrice: Number.isFinite(liveOracle) ? liveOracle : market.oraclePrice,
+        spreadBps: Number.isFinite(spread) ? spread : null,
+        priceBasis: "oracle",
+        referencePrice: Number.isFinite(liveOracle) ? liveOracle : market.oraclePrice,
+        live: Number.isFinite(liveOracle),
+      };
+    }) : []),
   ];
   const phoenixConnection = liveFeeds.health().find((entry) => entry.key === "phoenix:mainnet:BTC,ETH,SOL") ?? null;
   return res.json({
