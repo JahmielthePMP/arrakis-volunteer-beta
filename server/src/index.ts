@@ -2964,7 +2964,11 @@ app.get("/api/solana/pacifica/live", (req, res) => {
   const parsed = z.object({ market: z.enum(["BTC", "ETH", "SOL"]).default("SOL") }).safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ error: "Unsupported Pacifica perpetual market." });
   const instrumentId = parsed.data.market;
-  const read = (feed: string) => liveFeedStore.get({ venue: "pacifica", network: "mainnet", instrumentId, feed });
+  const read = (feed: string) => {
+    const identity = { venue: "pacifica", network: "mainnet", instrumentId, feed };
+    const observation = liveFeedStore.get(identity);
+    return observation ? { ...observation, health: liveFeedStore.health(identity, Date.now(), 5_000) } : null;
+  };
   const price = {
     mark: read("mark"),
     oracle: read("oracle"),
