@@ -2988,7 +2988,7 @@ app.get("/api/solana/markets", async (_req, res) => {
     capabilities: {
       "jupiter-perps": { marketData: true, walletPositions: true, marketOrders: true, limitOrders: false, takeProfitStopLoss: true, closePosition: true, walletSignatureRequired: true },
       phoenix: { marketData: true, orderBook: true, historicalCandles: true, walletPositions: true, openOrders: true, tradeHistory: true, limitOrders: true, marketOrders: false, takeProfitStopLoss: true, orderCancellation: false, walletSignatureRequired: true },
-      velocity: { marketData: true, oraclePrice: true, orderBook: false, walletPositions: false, execution: false },
+      velocity: { marketData: true, oraclePrice: true, orderBook: true, recentTrades: true, historicalCandles: true, walletPositions: false, execution: false },
     },
     partial: Object.values(venues).some((status) => status !== "available"),
     updatedAt: new Date().toISOString(),
