@@ -2719,6 +2719,43 @@ app.get("/api/solana/velocity/markets", async (_req, res) => {
   }
 });
 
+// Unified Solana perpetual market discovery. Each venue keeps its native
+// price semantics (Jupiter reference price, Phoenix mark, Velocity oracle); they
+// are not merged into one synthetic mark or treated as executable quotes.
+app.get("/api/solana/markets", async (_req, res) => {
+  const [jupiter, phoenix, velocity] = await Promise.allSettled([
+    getJupiterPerpsMarketStats(),
+    getPhoenixPerpsMarkets(),
+    getVelocityPerpsMarkets(),
+  ]);
+  const venues = {
+    "jupiter-perps": jupiter.status === "fulfilled" ? "available" : "unavailable",
+    phoenix: phoenix.status === "fulfilled" ? "available" : "unavailable",
+    velocity: velocity.status === "fulfilled" ? "available" : "unavailable",
+  };
+  const markets = [
+    ...(jupiter.status === "fulfilled" ? jupiter.value.markets.map((market) => ({
+      ...market, priceBasis: "reference", referencePrice: market.price,
+    })) : []),
+    ...(phoenix.status === "fulfilled" ? phoenix.value.markets.map((market) => ({
+      ...market, priceBasis: "mark", referencePrice: market.markPrice,
+    })) : []),
+    ...(velocity.status === "fulfilled" ? velocity.value.markets.map((market) => ({
+      ...market, priceBasis: "oracle", referencePrice: market.oraclePrice,
+    })) : []),
+  ];
+  return res.json({
+    chain: "solana",
+    network: "mainnet",
+    markets,
+    venues,
+    partial: Object.values(venues).some((status) => status !== "available"),
+    updatedAt: new Date().toISOString(),
+    executionEnabled: false,
+    note: "Prices retain their venue-specific basis. This endpoint is discovery and intelligence only; no venue execution is enabled.",
+  });
+});
+
 app.get("/api/markets", async (req, res) => {
   const querySchema = z.object({
     venue: z.string().trim().min(1).max(80).default("all"),
