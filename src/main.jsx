@@ -1664,7 +1664,7 @@ function PhoenixPerpsWorkspace() {
           setBookStatus(`Live WebSocket · slot ${bookFeed.meta?.slot ?? "—"}`);
           return;
         }
-        const query = new URLSearchParams({ market: selectedSymbol });
+        const query = new URLSearchParams({ market: marketAsset });
         const response = await apiFetch(`${API_BASE}/api/solana/phoenix/orderbook?${query}`, { cache: "no-store" });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(payload.error || livePayload.error || "Phoenix order book request failed.");
