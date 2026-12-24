@@ -18,6 +18,11 @@ async function jupiterGet<T>(path: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+function objectValue(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+}
+
 function finiteOrNull(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
   const parsed = Number(value);
