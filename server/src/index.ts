@@ -2875,6 +2875,24 @@ app.get("/api/solana/velocity/markets", async (_req, res) => {
 // Unified Solana perpetual market discovery. Each venue keeps its native
 // price semantics (Jupiter reference price, Phoenix mark, Velocity oracle); they
 // are not merged into one synthetic mark or treated as executable quotes.
+app.get("/api/solana/velocity/live", (req, res) => {
+  const parsed = z.object({ market: z.enum(["BTC", "ETH", "SOL"]).default("SOL") }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Unsupported Velocity perpetual market." });
+  const instrumentId = `${parsed.data.market}-PERP`;
+  const identity = { venue: "velocity", network: "mainnet", instrumentId, feed: "book" };
+  const observation = liveFeedStore.get(identity);
+  const health = liveFeedStore.health(identity, Date.now(), 5_000);
+  const connection = liveFeeds.health().find((entry) => entry.key === "velocity:mainnet:BTC,ETH,SOL") ?? null;
+  return res.json({
+    venue: "velocity",
+    network: "mainnet",
+    market: instrumentId,
+    book: observation ? { ...observation, health } : { value: null, health: "unavailable" },
+    connection,
+    executionEnabled: false,
+  });
+});
+
 app.get("/api/solana/markets", async (_req, res) => {
   const [jupiter, phoenix, velocity] = await Promise.allSettled([
     getJupiterPerpsMarketStats(),
