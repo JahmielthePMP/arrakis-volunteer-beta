@@ -447,9 +447,9 @@ export async function buildPhoenixLimitOrderTransaction(input: PhoenixLimitOrder
     targetLeverage: input.leverage,
     transferSpotCollateralAmounts: { USDC: Number(collateralUnits) },
     tpSl: takeProfit !== null || stopLoss !== null ? {
-      takeProfitTriggerPrice: takeProfit,
-      stopLossTriggerPrice: stopLoss,
-    } : null,
+      ...(takeProfit !== null ? { takeProfitTriggerPrice: takeProfit } : {}),
+      ...(stopLoss !== null ? { stopLossTriggerPrice: stopLoss } : {}),
+    } : undefined,
   };
 
   const response = await fetch(`${PHOENIX_API}/v1/ix/place-isolated-limit-order`, {
