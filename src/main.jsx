@@ -1949,6 +1949,76 @@ function FoundationPage({ page, data, account, setAccount, prices, onNavigate, a
   return <div className="page-stack sandbox-page"><section className="welcome-row"><div><div className="eyebrow">{config.eyebrow}</div><h1>{config.title}<span className="accent-period">.</span></h1><p className="muted">{config.description}</p></div><button type="button" className="button button-primary" onClick={() => onNavigate('trade')}>Open trading terminal ↗</button></section></div>
 }
 
+function SolanaWalletControl() {
+  const [wallet, setWallet] = useState(null);
+  const [address, setAddress] = useState("");
+  const [status, setStatus] = useState("Wallet not connected");
+  const [busy, setBusy] = useState(false);
+
+  function findProvider() {
+    if (typeof window === "undefined") return null;
+    const candidates = [window.phantom?.solana, window.solflare, window.solana];
+    return candidates.find((candidate) => candidate && typeof candidate.connect === "function") || null;
+  }
+
+  async function connect() {
+    const provider = findProvider();
+    if (!provider) {
+      setStatus("No compatible Solana wallet detected. Open ARRAKIS in your wallet browser.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await provider.connect();
+      const publicKey = result?.publicKey?.toString?.() || provider.publicKey?.toString?.() || "";
+      if (!publicKey) throw new Error("The wallet did not return a public address.");
+      setWallet(provider);
+      setAddress(publicKey);
+      setStatus("Connected · read-only");
+      provider.on?.("accountChanged", (nextKey) => {
+        const nextAddress = nextKey?.toString?.() || "";
+        setAddress(nextAddress);
+        if (!nextAddress) {
+          setWallet(null);
+          setStatus("Wallet disconnected");
+        }
+      });
+      provider.on?.("disconnect", () => {
+        setWallet(null);
+        setAddress("");
+        setStatus("Wallet disconnected");
+      });
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Wallet connection was not completed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnect() {
+    try { await wallet?.disconnect?.(); } catch { /* Local UI still clears the public session. */ }
+    setWallet(null);
+    setAddress("");
+    setStatus("Wallet disconnected");
+  }
+
+  return (
+    <div className="arrakis-wallet-control" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      {address ? (
+        <>
+          <span className="sandbox-muted-pill" title={address}>SOL {address.slice(0, 4)}…{address.slice(-4)}</span>
+          <button type="button" className="button button-secondary" onClick={disconnect}>Disconnect</button>
+        </>
+      ) : (
+        <button type="button" className="button button-secondary" onClick={connect} disabled={busy}>
+          {busy ? "Connecting…" : "Connect Solana wallet"}
+        </button>
+      )}
+      <span className="muted tiny" role="status" aria-live="polite">{status}</span>
+    </div>
+  );
+}
+
 const NAV_ITEMS = [
   { id: 'overview', label: 'Overview', icon: '◉' },
   { id: 'trade', label: 'Trade', icon: '↗' },
@@ -2002,7 +2072,7 @@ function App() {
       <div className="app-main">
         <header className="topbar">
           <div className="breadcrumb"><span className="muted">ARRAKIS</span><span className="breadcrumb-divider">/</span><strong>{NAV_ITEMS.find((item) => item.id === activePage)?.label}</strong></div>
-          <div className="topbar-right sandbox-topbar-right">
+          <div className="topbar-right sandbox-topbar-right"><SolanaWalletControl />
             <span className="mode-indicator sandbox-mode-indicator"><span className="live-dot" /> SIMULATION MODE</span>
             <div className="sandbox-topbar-balance"><span className="muted tiny">SANDBOX USDC</span><strong>{accountConfirmed ? usd(account.balances.USDC || 0) : '—'}</strong></div>
 
