@@ -2163,7 +2163,7 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
 
   const currentMarginSetting = accountSettings?.margin_settings?.find((setting) => setting.symbol === selectedMarket?.symbol);
   const currentLeverage = currentMarginSetting?.leverage ?? selectedMarket?.maxLeverage ?? null;
-  const currentMarginMode = currentMarginSetting?.isolated ? "isolated" : "cross";
+  const currentMarginMode = selectedMarket?.isolatedOnly || currentMarginSetting?.isolated ? "isolated" : "cross";
   const leverageReady = currentLeverage != null && Number(leverage) === Number(currentLeverage);
 
   useEffect(() => {
@@ -2172,7 +2172,7 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
     setTakeProfit("");
     setStopLoss("");
     setLeverage(String(currentMarginSetting?.leverage ?? Math.min(5, Number(selectedMarket?.maxLeverage) || 5)));
-    setMarginMode(currentMarginSetting?.isolated ? "isolated" : "cross");
+    setMarginMode(selectedMarket?.isolatedOnly || currentMarginSetting?.isolated ? "isolated" : "cross");
   }, [selectedMarket?.symbol, Boolean(accountSettings)]);
 
   function buildAction() {
@@ -2304,7 +2304,7 @@ function PacificaOrderTicket({ solanaWallet, selectedMarket, accountSettings, on
         </label>
         <label className="field-label">Margin mode
           <select value={marginMode} onChange={(event) => setMarginMode(event.target.value)}>
-            <option value="cross">Cross</option><option value="isolated">Isolated</option>
+            <option value="cross" disabled={selectedMarket?.isolatedOnly}>Cross</option><option value="isolated">Isolated</option>
           </select>
         </label>
         {orderType === "limit" || orderType === "stop-limit" ? <label className="field-label">Limit price
