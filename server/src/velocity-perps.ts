@@ -53,3 +53,69 @@ export async function getVelocityPerpsMarkets() {
   if (!markets.length) throw new Error("Velocity returned no active BTC, ETH or SOL perpetual markets.");
   return { markets, count: markets.length, source: "Velocity Data API", executionEnabled: false };
 }
+
+
+const VELOCITY_CANDLE_RESOLUTIONS = new Set(["1", "5", "15", "60", "240", "D", "W", "M"]);
+const VELOCITY_CANDLE_MIN_TS = 1_668_470_400;
+
+export async function getVelocityPerpsCandles(
+  asset: string,
+  resolution: string,
+  startTs: number,
+  endTs: number,
+  limit = 1_000,
+) {
+  if (!SUPPORTED_ASSETS.has(asset) || !VELOCITY_CANDLE_RESOLUTIONS.has(resolution)) {
+    throw new Error("Unsupported Velocity perpetual market or candle resolution.");
+  }
+  if (!Number.isSafeInteger(startTs) || !Number.isSafeInteger(endTs) || startTs < VELOCITY_CANDLE_MIN_TS || endTs <= startTs) {
+    throw new Error("Velocity candle range must begin on or after 2022-11-15 and end after it starts.");
+  }
+  const query = new URLSearchParams({
+    startTs: String(startTs),
+    endTs: String(endTs),
+    limit: String(Math.min(Math.max(Math.trunc(limit), 1), 1_000)),
+  });
+  const payload = await velocityGet<Record<string, unknown>>(
+    `/market/${encodeURIComponent(asset + "-PERP")}/candles/${encodeURIComponent(resolution)}?${query}`,
+  );
+  const records = Array.isArray(payload.records) ? payload.records : [];
+  const candles = records.flatMap((value) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
+    const row = value as Record<string, unknown>;
+    const time = finiteOrNull(row.ts);
+    const open = finiteOrNull(row.oracleOpen);
+    const high = finiteOrNull(row.oracleHigh);
+    const low = finiteOrNull(row.oracleLow);
+    const close = finiteOrNull(row.oracleClose);
+    if (time === null || open === null || high === null || low === null || close === null) return [];
+    return [{
+      time,
+      open: open / 1_000_000,
+      high: high / 1_000_000,
+      low: low / 1_000_000,
+      close: close / 1_000_000,
+      fillOpen: finiteOrNull(row.fillOpen) === null ? null : (finiteOrNull(row.fillOpen) as number) / 1_000_000,
+      fillHigh: finiteOrNull(row.fillHigh) === null ? null : (finiteOrNull(row.fillHigh) as number) / 1_000_000,
+      fillLow: finiteOrNull(row.fillLow) === null ? null : (finiteOrNull(row.fillLow) as number) / 1_000_000,
+      fillClose: finiteOrNull(row.fillClose) === null ? null : (finiteOrNull(row.fillClose) as number) / 1_000_000,
+      quoteVolume: finiteOrNull(row.quoteVolume) === null ? null : (finiteOrNull(row.quoteVolume) as number) / 1_000_000,
+      baseVolume: finiteOrNull(row.baseVolume) === null ? null : (finiteOrNull(row.baseVolume) as number) / 1_000_000_000,
+    }];
+  }).sort((a, b) => a.time - b.time);
+  if (!candles.length) throw new Error("Velocity returned no oracle candles for this range.");
+  return {
+    venue: "velocity",
+    network: "mainnet",
+    chain: "solana",
+    instrumentKind: "perpetual",
+    symbol: `${asset}-PERP`,
+    resolution,
+    priceBasis: "oracle",
+    candles,
+    count: candles.length,
+    startTs: candles[0].time,
+    endTs: candles[candles.length - 1].time,
+    executionEnabled: false,
+  };
+}
