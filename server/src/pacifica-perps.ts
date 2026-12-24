@@ -60,8 +60,8 @@ export async function getPacificaMarkets() {
       nextFundingRate: finiteOrNull(price.next_funding ?? row.next_funding_rate),
       openInterestUsd: finiteOrNull(price.open_interest),
       volume24hUsd: finiteOrNull(price.volume_24h),
-      change24hPercent: markPrice !== null && yesterdayPrice !== null && yesterdayPrice > 0
-        ? ((markPrice - yesterdayPrice) / yesterdayPrice) * 100 : null,
+      change24hPercent: oraclePrice !== null && yesterdayPrice !== null && yesterdayPrice > 0
+        ? ((oraclePrice - yesterdayPrice) / yesterdayPrice) * 100 : null,
       tickSize: finiteOrNull(row.tick_size),
       lotSize: finiteOrNull(row.lot_size),
       minOrderSizeUsd: finiteOrNull(row.min_order_size),
