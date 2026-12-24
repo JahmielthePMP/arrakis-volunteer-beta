@@ -12,6 +12,7 @@ import { z } from "zod";
 import { getHyperliquidMarkets } from "./hyperliquid.js";
 import { mapDydxPerpetualMarkets } from "./dydx-normalization.js";
 import { getJupiterPerpsMarketStats, getJupiterPerpsPositions } from "./jupiter-perps.js";
+import { getPhoenixPerpsMarkets, getPhoenixPerpsOrderBook } from "./phoenix-perps.js";
 import { classifySpreadObservation, toSpreadSampleStatusPayload, type SpreadClassification } from "./spread-classifier.js";
 import { valueAccount } from "./account-valuation.js";
 import { createPerpHistoryRegistry, findHistoryConnector } from "./venue-connectors.js";
@@ -2670,6 +2671,36 @@ app.get("/api/solana/jupiter/positions", async (req, res) => {
     const message = error instanceof Error ? error.message : "Unknown Jupiter Perps error";
     console.error("Jupiter Perps positions request failed:", message);
     return res.status(502).json({ error: "Jupiter Perps positions are temporarily unavailable.", detail: message, executionEnabled: false });
+  }
+});
+
+// Phoenix is a Solana-native on-chain order-book perpetual venue. Public
+// market and book reads are exposed independently from the sandbox execution
+// ledger. The adapter is read-only until wallet signing and venue execution are
+// implemented and reviewed.
+app.get("/api/solana/phoenix/markets", async (_req, res) => {
+  try {
+    const result = await getPhoenixPerpsMarkets();
+    return res.json({ ...result, source: "Phoenix Perps", note: "Solana mainnet perpetual markets. Read-only; no execution." });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Phoenix error";
+    console.error("Phoenix market request failed:", message);
+    return res.status(502).json({ error: "Phoenix market data is temporarily unavailable.", detail: message, executionEnabled: false });
+  }
+});
+
+app.get("/api/solana/phoenix/orderbook", async (req, res) => {
+  const parsed = z.object({
+    market: z.string().trim().min(1).max(80).regex(/^[A-Za-z0-9._/-]+$/),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Provide a valid Phoenix market symbol.", executionEnabled: false });
+  try {
+    const result = await getPhoenixPerpsOrderBook(parsed.data.market);
+    return res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown Phoenix error";
+    console.error("Phoenix order-book request failed:", message);
+    return res.status(502).json({ error: "Phoenix order book is temporarily unavailable.", detail: message, executionEnabled: false });
   }
 });
 
