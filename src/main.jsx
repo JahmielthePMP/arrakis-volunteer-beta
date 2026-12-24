@@ -2081,6 +2081,9 @@ function PhoenixPerpsWorkspace({ solanaWallet }) {
 
 function VelocityPerpsWorkspace() {
   const [markets, setMarkets] = useState([]);
+  const [selectedAsset, setSelectedAsset] = useState("SOL");
+  const [book, setBook] = useState(null);
+  const [bookStatus, setBookStatus] = useState("Connecting to Velocity DLOB…");
   const [status, setStatus] = useState("Loading Velocity markets…");
   useEffect(() => {
     let cancelled = false;
@@ -2100,6 +2103,32 @@ function VelocityPerpsWorkspace() {
     const timer = setInterval(load, 30000);
     return () => { cancelled = true; clearInterval(timer); };
   }, []);
+  useEffect(() => {
+    let cancelled = false;
+    async function loadBook() {
+      try {
+        const query = new URLSearchParams({ market: selectedAsset });
+        const response = await apiFetch(`${API_BASE}/api/solana/velocity/live?${query}`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Velocity order book unavailable.");
+        if (cancelled) return;
+        const feed = payload.book;
+        if (feed?.health === "live" && feed.value) {
+          setBook(feed.value);
+          setBookStatus(`Live DLOB · slot ${feed.meta?.slot ?? feed.value.slot ?? "—"}`);
+        } else {
+          setBook(null);
+          setBookStatus(`DLOB ${feed?.health || "connecting"}`);
+        }
+      } catch (error) {
+        if (!cancelled) setBookStatus(error instanceof Error ? error.message : "Velocity DLOB unavailable.");
+      }
+    }
+    loadBook();
+    const timer = setInterval(loadBook, 1500);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [selectedAsset]);
+
   return (
     <section className="panel sandbox-orders-panel" style={{ marginBottom: 18 }}>
       <div className="sandbox-section-heading">
@@ -2120,7 +2149,39 @@ function VelocityPerpsWorkspace() {
           </table>
         </div>
       ) : <p className="muted small">{status}</p>}
-      <p className="sandbox-footnote">Velocity Data API supplies oracle price, funding, open interest and volume. Oracle is not presented as mark, and order-book/trading actions are not enabled in this adapter.</p>
+      <div className="sandbox-section-heading" style={{ marginTop: 16 }}>
+        <div><div className="eyebrow">LIVE DLOB ORDER BOOK</div><h3>{selectedAsset}-PERP</h3></div>
+        <span className="sandbox-muted-pill">{bookStatus}</span>
+      </div>
+      <label className="field-label" style={{ maxWidth: 180 }}>Market
+        <select value={selectedAsset} onChange={(event) => setSelectedAsset(event.target.value)}>
+          {["BTC", "ETH", "SOL"].map((asset) => <option key={asset} value={asset}>{asset}-PERP</option>)}
+        </select>
+      </label>
+      {book ? (
+        <>
+          <div className="sandbox-stats-grid" style={{ margin: "10px 0" }}>
+            <div><span className="muted tiny">Best bid</span><strong>{book.bestBid == null ? "—" : usd(book.bestBid)}</strong></div>
+            <div><span className="muted tiny">Best ask</span><strong>{book.bestAsk == null ? "—" : usd(book.bestAsk)}</strong></div>
+            <div><span className="muted tiny">Spread</span><strong>{book.spreadBps == null ? "—" : `${money(book.spreadBps, 2)} bps`}</strong></div>
+            <div><span className="muted tiny">Oracle</span><strong>{book.oraclePrice == null ? "—" : usd(book.oraclePrice)}</strong></div>
+          </div>
+          <div className="sandbox-table-wrap">
+            <table className="sandbox-table"><thead><tr><th>Bid price</th><th>Bid size</th><th>Bid source</th><th>Ask price</th><th>Ask size</th><th>Ask source</th></tr></thead>
+              <tbody>{Array.from({ length: 8 }, (_, index) => {
+                const bid = book.bids?.[index];
+                const ask = book.asks?.[index];
+                const sources = (level) => level?.sources ? Object.entries(level.sources).map(([name, size]) => `${name} ${money(size, 4)}`).join(" · ") : "—";
+                return <tr key={index}>
+                  <td className="positive">{bid ? usd(bid.price) : "—"}</td><td>{bid ? money(bid.size, 4) : "—"}</td><td className="muted tiny">{sources(bid)}</td>
+                  <td className="negative">{ask ? usd(ask.price) : "—"}</td><td>{ask ? money(ask.size, 4) : "—"}</td><td className="muted tiny">{sources(ask)}</td>
+                </tr>;
+              })}</tbody>
+            </table>
+          </div>
+        </>
+      ) : <p className="muted small">{bookStatus}</p>}
+      <p className="sandbox-footnote">Velocity's DLOB distinguishes committed limit-order liquidity from vAMM and indicative quotes. Source breakdown is preserved at each level; indicative liquidity is not a firm order. This adapter is read-only.</p>
     </section>
   );
 }
