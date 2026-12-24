@@ -1647,7 +1647,7 @@ function SolanaMarketExplorer() {
   );
 }
 
-function PhoenixTraderPanel({ walletAddress }) {
+function PhoenixTraderPanel({ walletAddress, refreshNonce = 0 }) {
   const [state, setState] = useState(null);
   const [trades, setTrades] = useState([]);
   const [tradesStatus, setTradesStatus] = useState("Connect a wallet to load Phoenix fills.");
@@ -1675,7 +1675,7 @@ function PhoenixTraderPanel({ walletAddress }) {
     load();
     const timer = setInterval(load, 10000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [walletAddress]);
+  }, [walletAddress, refreshNonce]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1882,6 +1882,7 @@ function PhoenixLimitOrderTicket({ solanaWallet, selectedMarket, onSubmitted = (
 
 function PhoenixPerpsWorkspace({ solanaWallet }) {
   const [markets, setMarkets] = useState([]);
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [selectedSymbol, setSelectedSymbol] = useState("");
   const [marketSearch, setMarketSearch] = useState("");
   const [book, setBook] = useState(null);
@@ -1986,7 +1987,8 @@ function PhoenixPerpsWorkspace({ solanaWallet }) {
           ) : <p className="muted small">{bookStatus}</p>}
         </div>
       )}
-      <PhoenixTraderPanel walletAddress={solanaWallet?.address || null} />
+      <PhoenixLimitOrderTicket solanaWallet={solanaWallet} selectedMarket={selectedMarket} onSubmitted={() => setRefreshNonce((value) => value + 1)} />
+      <PhoenixTraderPanel walletAddress={solanaWallet?.address || null} refreshNonce={refreshNonce} />
       <p className="sandbox-footnote">Phoenix market metadata and order-book snapshots are live public data. Account state is read-only; Phoenix order placement and cancellation are not yet wired.</p>
     </section>
   );
