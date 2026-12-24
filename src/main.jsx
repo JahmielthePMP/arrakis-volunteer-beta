@@ -1747,6 +1747,7 @@ function JupiterPerpsWorkspace({ walletAddress }) {
 
 function TradePage({ account, setAccount, prices, priceStatus, valuation = null, solanaWalletAddress = null }) {
   const [asset, setAsset] = useState('SOL')
+  const [marketSearch, setMarketSearch] = useState('')
   const [side, setSide] = useState('LONG')
   const [orderType, setOrderType] = useState('MARKET')
   const [size, setSize] = useState('1')
@@ -1874,8 +1875,11 @@ function TradePage({ account, setAccount, prices, priceStatus, valuation = null,
       <>
       <PhoenixPerpsWorkspace />
       <JupiterPerpsWorkspace walletAddress={solanaWalletAddress} />
+      <div className="sandbox-market-search" style={{ marginBottom: 10 }}>
+        <input type="search" value={marketSearch} onChange={(event) => setMarketSearch(event.target.value)} placeholder="Search BTC, ETH, SOL or BNB…" aria-label="Search perpetual markets" style={{ width: "100%", maxWidth: 420 }} />
+      </div>
       <div className="sandbox-market-tabs" aria-label="Choose perpetual market">
-        {Object.keys(MARKET_ASSETS).map((symbol) => <button key={symbol} type="button" className={asset === symbol ? 'sandbox-market-tab active' : 'sandbox-market-tab'} onClick={() => { setAsset(symbol); setNotice(null); setLimitPrice(String(prices[symbol]?.price || '')); setTakeProfit(''); setStopLoss(''); }}><TokenIcon asset={symbol} size={36} /><span className="sandbox-market-tab-copy"><strong>{symbol}-PERP</strong><span>{MARKET_ASSETS[symbol].name} perpetual</span></span><span className="sandbox-market-tab-price">{prices[symbol]?.price ? usd(prices[symbol].price) : '—'}<small className={Number(prices[symbol]?.change24h) >= 0 ? 'positive' : 'negative'}>{prices[symbol] ? `${Number(prices[symbol].change24h) >= 0 ? '+' : ''}${money(prices[symbol].change24h, 2)}%` : 'Loading'}</small></span></button>)}
+        {Object.keys(MARKET_ASSETS).filter((symbol) => `${symbol} ${MARKET_ASSETS[symbol].name}`.toLowerCase().includes(marketSearch.trim().toLowerCase())).map((symbol) => <button key={symbol} type="button" className={asset === symbol ? 'sandbox-market-tab active' : 'sandbox-market-tab'} onClick={() => { setAsset(symbol); setNotice(null); setLimitPrice(String(prices[symbol]?.price || '')); setTakeProfit(''); setStopLoss(''); }}><TokenIcon asset={symbol} size={36} /><span className="sandbox-market-tab-copy"><strong>{symbol}-PERP</strong><span>{MARKET_ASSETS[symbol].name} perpetual</span></span><span className="sandbox-market-tab-price">{prices[symbol]?.price ? usd(prices[symbol].price) : '—'}<small className={Number(prices[symbol]?.change24h) >= 0 ? 'positive' : 'negative'}>{prices[symbol] ? `${Number(prices[symbol].change24h) >= 0 ? '+' : ''}${money(prices[symbol].change24h, 2)}%` : 'Loading'}</small></span></button>)}
       </div>
 
       <div className="sandbox-terminal-grid">
