@@ -4543,6 +4543,31 @@ assertReferenceProviderConfig();
 const liveFeedStore = new FeedStore();
 const liveFeeds = buildLiveFeeds(process.env, liveFeedStore);
 
+// Phoenix live observations are read from the shared feed store. Freshness is
+// calculated per feed; a disconnected socket cannot leave a stale book marked live.
+app.get("/api/solana/phoenix/live", (req, res) => {
+  const parsed = z.object({ market: z.enum(["BTC", "ETH", "SOL"]).default("SOL") }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Unsupported Phoenix market.", executionEnabled: false });
+  const market = parsed.data.market;
+  const instrumentId = `${market}-PERP`;
+  const names = ["mark", "oracle", "funding", "openInterest", "book"] as const;
+  const feeds = Object.fromEntries(names.map((feed) => {
+    const identity = { venue: "phoenix", network: "mainnet", instrumentId, feed };
+    const observation = liveFeedStore.get(identity);
+    return [feed, observation ? {
+      ...observation,
+      health: liveFeedStore.health(identity, Date.now(), feed === "book" ? 5_000 : 15_000),
+    } : { observation: null, health: "unavailable" }];
+  }));
+  const connection = liveFeeds.health().find((entry) => entry.key === "phoenix:mainnet:BTC,ETH,SOL") ?? null;
+  return res.json({ venue: "phoenix", network: "mainnet", market, feeds, connection, executionEnabled: false });
+});
+
+app.get("/api/live-feeds/health", (_req, res) => {
+  const feeds = liveFeeds.health();
+  return res.json({ feeds, connectedCount: feeds.filter((feed) => feed.connection === "connected").length, totalFeeds: feeds.length, checkedAt: new Date().toISOString(), executionEnabled: false });
+});
+
 const server = app.listen(port, "0.0.0.0", () => {
   console.log(`ARRAKIS API listening on port ${port}`);
   void liveFeeds.startAll().then((failures) => {
