@@ -2571,6 +2571,7 @@ function PacificaPerpsWorkspace({ solanaWallet }) {
 
   useEffect(() => {
     let cancelled = false;
+    let loading = false;
     setLivePrice(null);
     setBook(null);
     setTrades([]);
@@ -2579,6 +2580,8 @@ function PacificaPerpsWorkspace({ solanaWallet }) {
     lastBookRestRef.current = 0;
     lastTradesRestRef.current = 0;
     async function loadLive() {
+      if (loading) return;
+      loading = true;
       try {
         const query = new URLSearchParams({ market: selectedAsset });
         const response = await apiFetch(`${API_BASE}/api/solana/pacifica/live?${query}`, { cache: "no-store" });
@@ -2628,6 +2631,8 @@ function PacificaPerpsWorkspace({ solanaWallet }) {
         if (!cancelled) {
           setBookStatus(error instanceof Error ? error.message : "Pacifica WebSocket unavailable.");
         }
+      } finally {
+        loading = false;
       }
     }
     loadLive();
