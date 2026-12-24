@@ -1806,6 +1806,8 @@ function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
   const [side, setSide] = useState("long");
   const [collateral, setCollateral] = useState("25");
   const [leverage, setLeverage] = useState("2");
+  const [takeProfit, setTakeProfit] = useState("");
+  const [stopLoss, setStopLoss] = useState("");
   const [preview, setPreview] = useState(null);
   const [status, setStatus] = useState("Connect a Solana mainnet wallet to prepare a live order.");
   const [txSignature, setTxSignature] = useState(null);
@@ -1827,7 +1829,7 @@ function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
       const response = await apiFetch(`${API_BASE}/api/solana/jupiter/open-position`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ walletAddress, asset, side, collateralUsdc: collateral, leverage }),
+        body: JSON.stringify({ walletAddress, asset, side, collateralUsdc: collateral, leverage, takeProfitUsd: takeProfit, stopLossUsd: stopLoss }),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || "Jupiter could not quote this order.");
@@ -1899,6 +1901,12 @@ function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
             {["1.5", "2", "3", "5", "10", "20"].map((value) => <option key={value} value={value}>{value}x</option>)}
           </select>
         </label>
+        <label className="field-label">Take profit · USD (optional)
+          <input type="number" min="0" step="0.01" placeholder="Trigger price" value={takeProfit} onChange={(event) => { setTakeProfit(event.target.value); setPreview(null); }} />
+        </label>
+        <label className="field-label">Stop loss · USD (optional)
+          <input type="number" min="0" step="0.01" placeholder="Trigger price" value={stopLoss} onChange={(event) => { setStopLoss(event.target.value); setPreview(null); }} />
+        </label>
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
         <button type="button" className="button button-secondary" disabled={!walletAddress || busy} onClick={buildQuote}>{busy ? "Working…" : "Get live quote"}</button>
@@ -1917,6 +1925,7 @@ function JupiterPerpsOrderTicket({ solanaWallet, onSubmitted = () => {} }) {
             <div><span className="muted tiny">Network fee estimate</span><strong>{preview.txMetadata?.transactionFeeLamports == null ? "—" : `${money(Number(preview.txMetadata.transactionFeeLamports) / 1_000_000_000, 6)} SOL`}</strong></div>
             <div><span className="muted tiny">Account rent estimate</span><strong>{preview.txMetadata?.accountRentLamports == null ? "—" : `${money(Number(preview.txMetadata.accountRentLamports) / 1_000_000_000, 6)} SOL`}</strong></div>
           </div>
+          {(takeProfit || stopLoss) && <p className="sandbox-footnote">Protective exits requested: {takeProfit ? `TP ${usd(Number(takeProfit))}` : ""}{takeProfit && stopLoss ? " · " : ""}{stopLoss ? `SL ${usd(Number(stopLoss))}` : ""}. Confirm they are on the correct side of the current market price.</p>}
         </div>
       )}
       <p className="sandbox-footnote" role="status" aria-live="polite">{status}</p>
