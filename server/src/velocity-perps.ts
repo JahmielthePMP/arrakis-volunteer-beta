@@ -155,3 +155,56 @@ export async function getVelocityPerpsTrades(asset: string, limit = 20) {
   });
   return { venue: "velocity", network: "mainnet", symbol: `${asset}-PERP`, trades, count: trades.length, source: "Velocity Data API" };
 }
+
+
+export async function getVelocityPerpsOrderBook(asset: string, depth = 20) {
+  if (!SUPPORTED_ASSETS.has(asset)) throw new Error("Unsupported Velocity perpetual market.");
+  const query = new URLSearchParams({
+    marketName: `${asset}-PERP`,
+    depth: String(Math.min(Math.max(Math.trunc(depth), 1), 100)),
+    includeIndicative: "true",
+  });
+  const payload = await velocityGet<Record<string, unknown>>(
+    `https://dlob.velocity.exchange/l2?${query}`,
+  );
+  const parseSide = (rows: unknown): Array<{ price: number; size: number; sources: Record<string, number> }> => {
+    if (!Array.isArray(rows)) return [];
+    return rows.flatMap((value) => {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
+      const row = value as Record<string, unknown>;
+      const price = finiteOrNull(row.price);
+      const size = finiteOrNull(row.size);
+      if (price === null || size === null || price <= 0 || size < 0) return [];
+      const rawSources = typeof row.sources === "object" && row.sources !== null && !Array.isArray(row.sources)
+        ? row.sources as Record<string, unknown> : {};
+      const sources = Object.fromEntries(Object.entries(rawSources).flatMap(([key, raw]) => {
+        const amount = finiteOrNull(raw);
+        return amount === null ? [] : [[key, amount / 1_000_000_000]];
+      }));
+      return [{ price: price / 1_000_000, size: size / 1_000_000_000, sources }];
+    });
+  };
+  const bids = parseSide(payload.bids).sort((a, b) => b.price - a.price);
+  const asks = parseSide(payload.asks).sort((a, b) => a.price - b.price);
+  const bestBid = bids[0]?.price ?? null;
+  const bestAsk = asks[0]?.price ?? null;
+  const spreadBps = bestBid !== null && bestAsk !== null && bestAsk > bestBid
+    ? ((bestAsk - bestBid) / ((bestAsk + bestBid) / 2)) * 10_000 : null;
+  const markRaw = finiteOrNull(payload.markPrice);
+  const oracleRaw = finiteOrNull(payload.oracle);
+  return {
+    venue: "velocity",
+    network: "mainnet",
+    symbol: `${asset}-PERP`,
+    bids,
+    asks,
+    bestBid,
+    bestAsk,
+    spreadBps,
+    markPrice: markRaw === null ? null : markRaw / 1_000_000,
+    oraclePrice: oracleRaw === null ? null : oracleRaw / 1_000_000,
+    slot: finiteOrNull(payload.slot),
+    timestamp: finiteOrNull(payload.ts),
+    source: "Velocity DLOB REST snapshot",
+  };
+}
