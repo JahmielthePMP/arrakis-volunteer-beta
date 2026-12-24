@@ -2781,6 +2781,10 @@ app.post("/api/solana/phoenix/limit-order", async (req, res) => {
     if (!trader.hasTraderAccount) {
       return res.status(409).json({ error: "This wallet has no Phoenix trader account at PDA index 0. Register with Phoenix before placing orders." });
     }
+    const limitAccess = trader.capabilities?.placeLimitOrder;
+    if (limitAccess && !limitAccess.immediate && !limitAccess.viaColdActivation) {
+      return res.status(403).json({ error: "Phoenix currently blocks limit-order placement for this trader account state." });
+    }
     const result = await buildPhoenixLimitOrderTransaction(parsed.data);
     return res.json(result);
   } catch (error) {
