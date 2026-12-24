@@ -1,5 +1,5 @@
 // Production lifecycle for the verified live perpetual feeds: Hyperliquid
-// activeAssetCtx, dYdX v4_trades, and Phoenix marketStatsV2/l2Book. Owns one ManagedPerpFeed per venue and
+// activeAssetCtx, dYdX v4_trades, Phoenix marketStatsV2/l2Book, and Velocity DLOB L2. Owns one ManagedPerpFeed per venue and
 // network, starts them once, tracks their reconnect timers so shutdown can clear
 // them, and isolates failures so one venue cannot disrupt another. It does not
 // touch the existing dYdX order-book socket in index.ts, and it has no execution
