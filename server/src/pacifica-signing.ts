@@ -189,6 +189,13 @@ function decodeBase58(value: string): Buffer {
   return Buffer.from([...new Array(leadingZeroes).fill(0), ...bytes]);
 }
 
+export class PacificaSubmissionUncertainError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PacificaSubmissionUncertainError";
+  }
+}
+
 const usedSignatures = new Map<string, number>();
 
 export async function submitPacificaAction(input: {
@@ -228,13 +235,21 @@ export async function submitPacificaAction(input: {
     expiry_window: input.expiryWindow,
     ...data,
   };
-  const response = await fetch(`${PACIFICA_API}${endpoints[input.type]}`, {
-    method: "POST",
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify(requestBody),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${PACIFICA_API}${endpoints[input.type]}`, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    throw new PacificaSubmissionUncertainError("Pacifica did not confirm the submission. Check open orders and positions before retrying.");
+  }
   const payload = objectValue(await response.json().catch(() => ({})));
+  if (response.status >= 500) {
+    throw new PacificaSubmissionUncertainError("Pacifica returned a server error after submission. Check open orders and positions before retrying.");
+  }
   if (!response.ok || payload.success === false || payload.error) {
     const detail = typeof payload.error === "string" ? payload.error : `HTTP ${response.status}`;
     throw new Error(`Pacifica rejected the signed action: ${detail}`);
