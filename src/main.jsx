@@ -2104,6 +2104,8 @@ function VelocityPerpsWorkspace() {
   const [selectedAsset, setSelectedAsset] = useState("SOL");
   const [book, setBook] = useState(null);
   const [bookStatus, setBookStatus] = useState("Connecting to Velocity DLOB…");
+  const [trades, setTrades] = useState([]);
+  const [tradesStatus, setTradesStatus] = useState("Loading recent trades…");
   const [status, setStatus] = useState("Loading Velocity markets…");
   useEffect(() => {
     let cancelled = false;
@@ -2146,6 +2148,26 @@ function VelocityPerpsWorkspace() {
     }
     loadBook();
     const timer = setInterval(loadBook, 1500);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [selectedAsset]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadTrades() {
+      try {
+        const query = new URLSearchParams({ market: selectedAsset, limit: "20" });
+        const response = await apiFetch(`${API_BASE}/api/solana/velocity/trades?${query}`, { cache: "no-store" });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || "Velocity trade history unavailable.");
+        if (cancelled) return;
+        setTrades(Array.isArray(payload.trades) ? payload.trades : []);
+        setTradesStatus(`${payload.count ?? 0} recent trades`);
+      } catch (error) {
+        if (!cancelled) setTradesStatus(error instanceof Error ? error.message : "Velocity trades unavailable.");
+      }
+    }
+    loadTrades();
+    const timer = setInterval(loadTrades, 10000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [selectedAsset]);
 
@@ -2201,7 +2223,14 @@ function VelocityPerpsWorkspace() {
           </div>
         </>
       ) : <p className="muted small">{bookStatus}</p>}
-      <p className="sandbox-footnote">Velocity's DLOB distinguishes committed limit-order liquidity from vAMM and indicative quotes. Source breakdown is preserved at each level; indicative liquidity is not a firm order. This adapter is read-only.</p>
+      <div className="sandbox-section-heading" style={{ marginTop: 16 }}>
+        <div><div className="eyebrow">RECENT TRADES</div><h3>{selectedAsset}-PERP · {tradesStatus}</h3></div>
+      </div>
+      {trades.length ? <div className="sandbox-table-wrap"><table className="sandbox-table"><thead><tr><th>Time</th><th>Side</th><th>Price</th><th>Size</th><th>Quote value</th><th>Taker fee</th><th>Transaction</th></tr></thead>
+        <tbody>{trades.map((trade) => <tr key={trade.txSig || `${trade.slot}-${trade.timestamp}`}>
+          <td>{new Date(trade.timestamp * 1000).toLocaleTimeString()}</td><td className={trade.side === "long" ? "positive" : "negative"}>{trade.side.toUpperCase()}</td><td>{usd(trade.price)}</td><td>{money(trade.size, 4)}</td><td>{usd(trade.quoteVolume)}</td><td>{trade.takerFee == null ? "—" : usd(trade.takerFee)}</td><td>{trade.txSig ? <a href={`https://solscan.io/tx/${trade.txSig}`} target="_blank" rel="noreferrer">View tx</a> : "—"}</td>
+        </tr>)}</tbody></table></div> : <p className="muted small">{tradesStatus}</p>}
+      <p className="sandbox-footnote">Velocity's DLOB distinguishes committed limit-order liquidity from vAMM and indicative quotes. Source breakdown is preserved at each level; indicative liquidity is not a firm order. Recent fills come from the Velocity Data API. This adapter is read-only.</p>
     </section>
   );
 }
