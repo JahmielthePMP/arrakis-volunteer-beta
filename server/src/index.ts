@@ -39,6 +39,8 @@ import {
 import { postgresPool, withPostgresTransaction } from "./postgres.js";
 
 const app = express();
+const liveFeedStore = new FeedStore();
+const liveFeeds = buildLiveFeeds(process.env, liveFeedStore);
 app.disable("x-powered-by");
 if (process.env.NODE_ENV === "production") app.set("trust proxy", 1);
 const port = Number(process.env.PORT ?? 3001);
@@ -4577,9 +4579,6 @@ assertReferenceProviderConfig();
 // Live venue feeds (Hyperliquid activeAssetCtx, dYdX v4_trades). Read-only market
 // data; nothing here places orders. Feeds are built once and started only after
 // the HTTP server is listening. Their failures are logged and never thrown.
-const liveFeedStore = new FeedStore();
-const liveFeeds = buildLiveFeeds(process.env, liveFeedStore);
-
 // Phoenix live observations are read from the shared feed store. Freshness is
 // calculated per feed; a disconnected socket cannot leave a stale book marked live.
 app.get("/api/solana/phoenix/live", (req, res) => {
