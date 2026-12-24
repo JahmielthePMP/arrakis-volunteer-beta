@@ -19,8 +19,8 @@ const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const BASE58_MAP = new Map([...BASE58].map((character, index) => [character, index]));
 
 const triggerSchema = z.object({
-  stop_price: z.string().regex(/^\d+(?:\.\d+)?$/),
-  limit_price: z.string().regex(/^\d+(?:\.\d+)?$/).optional(),
+  stop_price: z.string().regex(/^\d+(?:\.\d+)?$/).refine((value) => Number(value) > 0, "Stop price must be positive."),
+  limit_price: z.string().regex(/^\d+(?:\.\d+)?$/).refine((value) => Number(value) > 0, "Limit price must be positive.").optional(),
   client_order_id: z.string().uuid().optional(),
   trigger_price_type: z.enum(["mark_price", "last_trade_price", "mid_price"]).optional(),
 }).strict();
@@ -28,8 +28,8 @@ const triggerSchema = z.object({
 const schemas = {
   create_order: z.object({
     symbol: z.enum(["BTC", "ETH", "SOL"]),
-    price: z.string().regex(/^\d+(?:\.\d+)?$/),
-    amount: z.string().regex(/^\d+(?:\.\d+)?$/),
+    price: z.string().regex(/^\d+(?:\.\d+)?$/).refine((value) => Number(value) > 0, "Limit price must be positive."),
+    amount: z.string().regex(/^\d+(?:\.\d+)?$/).refine((value) => Number(value) > 0, "Order amount must be positive."),
     side: z.enum(["bid", "ask"]),
     tif: z.enum(["GTC", "IOC", "ALO", "TOB"]),
     reduce_only: z.boolean(),
@@ -39,9 +39,9 @@ const schemas = {
   }).strict(),
   create_market_order: z.object({
     symbol: z.enum(["BTC", "ETH", "SOL"]),
-    amount: z.string().regex(/^\d+(?:\.\d+)?$/),
+    amount: z.string().regex(/^\d+(?:\.\d+)?$/).refine((value) => Number(value) > 0, "Order amount must be positive."),
     side: z.enum(["bid", "ask"]),
-    slippage_percent: z.string().regex(/^\d+(?:\.\d+)?$/),
+    slippage_percent: z.string().regex(/^\d+(?:\.\d+)?$/).refine((value) => Number(value) >= 0.1 && Number(value) <= 5, "Slippage must be between 0.1% and 5%."),
     reduce_only: z.boolean(),
     client_order_id: z.string().uuid().optional(),
     take_profit: triggerSchema.optional(),
@@ -52,11 +52,11 @@ const schemas = {
     side: z.enum(["bid", "ask"]),
     reduce_only: z.boolean(),
     stop_order: z.object({
-      stop_price: z.string().regex(/^\d+(?:\.\d+)?$/),
-      limit_price: z.string().regex(/^\d+(?:\.\d+)?$/).optional(),
+      stop_price: z.string().regex(/^\d+(?:\.\d+)?$/).refine((value) => Number(value) > 0, "Stop price must be positive."),
+      limit_price: z.string().regex(/^\d+(?:\.\d+)?$/).refine((value) => Number(value) > 0, "Limit price must be positive.").optional(),
       client_order_id: z.string().uuid().optional(),
       trigger_price_type: z.enum(["mark_price", "last_trade_price", "mid_price"]).optional(),
-      amount: z.string().regex(/^\d+(?:\.\d+)?$/).optional(),
+      amount: z.string().regex(/^\d+(?:\.\d+)?$/).refine((value) => Number(value) > 0, "Order amount must be positive.").optional(),
     }).strict(),
   }).strict(),
   cancel_order: z.object({
